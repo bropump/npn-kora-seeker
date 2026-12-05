@@ -1,0 +1,35 @@
+# Local credentials and signing material
+.env
+.env.*
+.dev.vars
+.dev.vars.*
+*.keystore
+*.jks
+*.p12
+*.pfx
+*.pem
+*.key
+*.pass
+key.properties
+secrets.properties
+local.properties
+google-services.json
+# Deployment settings and runtime state
+wrangler.toml
+.wrangler/
+operator-info.json
+peer.txt
+peer.pem
+# Build and local development artifacts
+/kora/
+.gradle/
+.kotlin/
+.idea/
+build/
+target/
+node_modules/
+*.apk
+*.aab
+*.idsig
+*.log
+.DS_Store

@@ -1,0 +1,42 @@
+plugins {
+    id 'com.android.application' version '9.1.0'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
+}
+android {
+    namespace 'com.neiropay.seeker'
+    compileSdk 37
+    defaultConfig {
+        applicationId 'com.neiropay.seeker'
+        minSdk 33
+        targetSdk 35
+        versionCode 15
+        ndk { abiFilters 'arm64-v8a' }
+        versionName '0.15.0'
+    }
+    buildTypes { debug { applicationIdSuffix ".uicheck" } }
+    sourceSets {
+        main {
+            manifest.srcFile 'AndroidManifest.xml'
+            java.srcDirs = ['java']
+            kotlin.srcDirs = ['kotlin']
+            res.srcDirs = ['res']
+            assets.srcDirs = ['assets']
+            jniLibs.srcDirs = ['build/native-libs']
+        }
+    }
+    buildFeatures { compose true }
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+    packaging {
+        jniLibs { useLegacyPackaging true; keepDebugSymbols += ['**/libneiro_seeker.so'] }
+        resources.excludes += ['META-INF/INDEX.LIST']
+    }
+}
+dependencies {
+    implementation 'com.google.android.material:material:1.14.0'
+    implementation fileTree(dir: '../jars', include: ['*.jar'], exclude: ['kotlin.jar'])
+    implementation 'androidx.activity:activity-compose:1.13.0'
+    implementation 'androidx.compose.material3:material3:1.5.0'
+}

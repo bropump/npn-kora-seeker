@@ -1,0 +1,123 @@
+[validation.price]
+type = "margin"
+margin = 0.5
+[kora]
+sign_timeout_seconds = 95
+sign_max_retries = 0
+rate_limit = 10
+global_rate_limit = 10
+[kora.auth]
+[kora.lighthouse]
+enabled = false
+fail_if_transaction_size_overflow = true
+[kora.cache]
+enabled = false
+url = "redis://localhost:6379"
+default_ttl = 300
+account_ttl = 60
+price_ttl = 0
+[kora.enabled_methods]
+liveness = true
+estimate_transaction_fee = true
+get_supported_tokens = true
+sign_transaction = true
+sign_and_send_transaction = true
+get_blockhash = true
+get_config = true
+get_payer_signer = true
+get_version = true
+[validation]
+max_allowed_lamports = 100000
+max_priority_fee_lamports = 100000
+max_signatures = 10
+price_source = "Jupiter"
+max_price_staleness_slots = 0
+allow_durable_transactions = false
+cross_cluster_check = false
+cross_cluster_endpoints = [
+"https://api.mainnet-beta.solana.com",
+"https://api.devnet.solana.com",
+"https://api.testnet.solana.com",
+]
+allowed_programs = ["11111111111111111111111111111111", "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA", "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL", "ComputeBudget111111111111111111111111111111"]
+allowed_tokens = [
+"CTg3ZgYx79zrE1MteDVkmkcGniiFrK1hJ6yiabropump",
+]
+allowed_spl_paid_tokens = ["CTg3ZgYx79zrE1MteDVkmkcGniiFrK1hJ6yiabropump"]
+disallowed_accounts = []
+[validation.fee_payer_policy]
+[validation.fee_payer_policy.system]
+allow_transfer = false
+allow_assign = false
+allow_create_account = false
+allow_allocate = false
+[validation.fee_payer_policy.system.nonce]
+allow_initialize = false
+allow_advance = false
+allow_authorize = false
+allow_withdraw = false
+[validation.fee_payer_policy.spl_token]
+allow_transfer = false
+allow_burn = false
+allow_close_account = false
+allow_approve = false
+allow_revoke = false
+allow_set_authority = false
+allow_mint_to = false
+allow_initialize_mint = false
+allow_initialize_account = false
+allow_initialize_multisig = false
+allow_freeze_account = false
+allow_thaw_account = false
+allow_withdraw_excess_lamports = false
+allow_unwrap_lamports = false
+[validation.fee_payer_policy.token_2022]
+allow_initialize_interface_extension = false
+allow_withdraw_withheld_tokens = false
+allow_reallocate = false
+allow_transfer = false
+allow_burn = false
+allow_close_account = false
+allow_approve = false
+allow_revoke = false
+allow_set_authority = false
+allow_mint_to = false
+allow_initialize_mint = false
+allow_initialize_account = false
+allow_initialize_multisig = false
+allow_freeze_account = false
+allow_thaw_account = false
+allow_withdraw_excess_lamports = false
+allow_unwrap_lamports = false
+[validation.fee_payer_policy.alt]
+allow_create = false
+allow_extend = false
+allow_freeze = false
+allow_deactivate = false
+allow_close = false
+[validation.token_2022]
+allow_token_metadata_instructions = true
+transfer_hook_policy = "deny_all"
+blocked_mint_extensions = [
+]
+blocked_account_extensions = [
+]
+[metrics]
+enabled = false
+endpoint = "/metrics"
+port = 8080
+scrape_interval = 60
+[metrics.fee_payer_balance]
+enabled = false
+expiry_seconds = 30
+[kora.usage_limit]
+enabled = false
+cache_url = "redis://redis:6379"
+fallback_if_unavailable = false
+rules = []
+[kora.plugins]
+enabled = []
+[kora.bundle]
+enabled = false
+[kora.bundle.jito]
+block_engine_url = "https://mainnet.block-engine.jito.wtf"

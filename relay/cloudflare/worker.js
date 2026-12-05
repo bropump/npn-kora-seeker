@@ -1,0 +1,89 @@
+import {DurableObject} from "cloudflare:workers";
+const enc=new TextEncoder(), base58="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const methods=new Set(["signTransaction","signAndSendTransaction","getVersion","getConfig","getPayerSigner","getBlockhash","getSupportedTokens","estimateTransactionFee","liveness"]);
+const response=(body,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store","access-control-allow-origin":"*"}});
+function route(host){
+  const m=/^op-([a-z2-7]{52})\.neiropay\.com$/.exec(host);if(!m)return;
+  let acc=0,bits=0;const key=[];
+  for(const c of m[1]){acc=(acc<<5)|"abcdefghijklmnopqrstuvwxyz234567".indexOf(c);bits+=5;if(bits>=8){bits-=8;key.push((acc>>bits)&255);acc&=(1<<bits)-1;}}
+  if(acc!==0||key.length!==32)return;
+  let n=0n;for(const byte of key)n=n*256n+BigInt(byte);let text="";
+  while(n){text=base58[Number(n%58n)]+text;n/=58n;}
+  let zero=0;while(zero<32&&key[zero]===0)zero++;
+  return {payer:"1".repeat(zero)+text,key:new Uint8Array(key)};
+}
+const managed="seeker.neiropay.com";
+function target(url){
+  if(url.hostname!==managed)return route(url.hostname);
+  const match=/^\/(?:connect\/)?([1-9A-HJ-NP-Za-km-z]{32,44})\/?$/.exec(url.pathname);
+  if(!match)return;
+  let n=0n;for(const c of match[1])n=n*58n+BigInt(base58.indexOf(c));
+  let hex=n.toString(16);if(hex.length>64)return;hex=hex.padStart(64,"0");const key=Uint8Array.from(hex.match(/../g),b=>parseInt(b,16));
+  const leading=key.findIndex(b=>b!==0);
+  if((leading<0?32:leading)!==match[1].match(/^1*/)[0].length)return;
+  return {payer:match[1],key};
+}
+function connectPath(url){return url.hostname===managed?url.pathname.startsWith("/connect/"):url.pathname==="/connect";}
+export default {async fetch(req,env){
+  const url=new URL(req.url), who=target(url);
+  if(!who || url.protocol!=="https:" || (url.hostname!==managed && !env.OPERATORS.split(",").includes(who.payer)))return response({error:"Unknown operator"},404);
+  if(url.hostname!==managed && url.pathname!=="/" && url.pathname!=="/connect")return response({error:"Unknown route"},404);
+  if(req.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":"*","access-control-allow-methods":"POST, OPTIONS","access-control-allow-headers":"content-type"}});
+  if(!(await env.LIMIT.limit({key:req.headers.get("CF-Connecting-IP")||"unknown"})).success)return response({error:"Rate limited"},429);
+  return env.RELAY.get(env.RELAY.idFromName(who.payer)).fetch(req);
+}};
+export class OperatorRelay extends DurableObject{
+  constructor(ctx,env){super(ctx,env);this.pending=new Map();}
+  async fetch(req){
+    const u=new URL(req.url),identity=target(u);
+    if(connectPath(u) && req.method==="GET" && req.headers.get("Upgrade")?.toLowerCase()==="websocket"){
+      const now=Date.now();
+      for(const w of this.ctx.getWebSockets()){const d=w.deserializeAttachment();if(!d.ready && now>d.until)w.close(1008,"Expired");}
+      if(this.ctx.getWebSockets().length>=12)return response({error:"Busy"},429);
+      const pair=new WebSocketPair(),ws=pair[1];this.ctx.acceptWebSocket(ws);
+      const nonce=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
+      ws.serializeAttachment({payer:identity.payer,origin:u.origin,path:u.pathname,nonce,ready:false,until:now+8000});
+      ws.send(JSON.stringify({type:"challenge",nonce}));
+      return new Response(null,{status:101,webSocket:pair[0]});
+    }
+    if(req.method!=="POST"||connectPath(u))return response({error:"Use JSON-RPC POST"},405);
+    if(Number(req.headers.get("content-length"))>64000)return response({error:"Request too large"},413);
+    const reader=req.body?.getReader();if(!reader)return response({error:"Missing body"},400);
+    let len=0,text="";const dec=new TextDecoder();
+    while(true){const {done,value}=await reader.read();if(done)break;len+=value.length;if(len>64000){await reader.cancel();return response({error:"Request too large"},413);}text+=dec.decode(value,{stream:true});}
+    let body;try{body=JSON.parse(text+dec.decode());}catch{return response({error:"Invalid JSON"},400);}
+    if(!body || body.jsonrpc!=="2.0"||!methods.has(body.method)||!(Number.isSafeInteger(body.id)||typeof body.id==="string"))
+      return response({jsonrpc:"2.0",id:body?.id??null,error:{code:-32601,message:"Unsupported Kora method"}});
+    const ws=this.ctx.getWebSockets().find(w=>w.readyState===1 && w.deserializeAttachment()?.ready);
+    if(!ws)return response({error:"Operator offline"},503);
+    if((body.method==="signTransaction"||body.method==="signAndSendTransaction") && !ws.deserializeAttachment().payments)
+      return response({jsonrpc:"2.0",id:body.id,error:{code:-32601,message:"Public sponsorship is disabled on this operator"}});
+    if(this.pending.size>=12)return response({error:"Operator busy"},429);
+    const ticket=crypto.randomUUID();
+    return new Promise(resolve=>{
+      const done=reply=>{clearTimeout(timer);this.pending.delete(ticket);resolve(reply?.jsonrpc==="2.0"&&reply.id===body.id?response(reply):response({error:"Operator disconnected or timed out"},503));};
+      const timer=setTimeout(()=>done(null),105000);this.pending.set(ticket,{done,ws});
+      try{ws.send(JSON.stringify({type:"request",ticket,body}));}catch{done(null);}
+    });
+  }
+  async webSocketMessage(ws,data){
+    try{
+      if(typeof data!=="string"||data.length>262144)throw Error();
+      const m=JSON.parse(data),d=ws.deserializeAttachment();
+      if(!d.ready){
+        if(Date.now()>d.until || m.type!=="auth" || m.payer!==d.payer || typeof m.signature!=="string" || m.signature.length!==88)throw Error();
+        const raw=target(new URL(d.path,d.origin)).key;
+        const key=await crypto.subtle.importKey("raw",raw,{name:"Ed25519"},false,["verify"]);
+        const proof=enc.encode("\0NeiroPayRelay/1\n"+d.origin+"\n"+d.payer+"\n"+d.nonce);proof[0]=255;
+        const valid=await crypto.subtle.verify("Ed25519",key,Uint8Array.from(atob(m.signature),c=>c.charCodeAt(0)),proof);
+        if(!valid)throw Error();
+        for(const other of this.ctx.getWebSockets())if(other!==ws&&other.deserializeAttachment().ready){other.serializeAttachment({ready:false,until:0});other.close(1000,"Reconnected");}
+        ws.serializeAttachment({ready:true,payments:m.payments===true});ws.send(JSON.stringify({type:"ready"}));return;
+      }
+      if(m.type!=="reply")throw Error();
+      const pending=this.pending.get(m.ticket);if(pending?.ws===ws)pending.done(m.body);
+    }catch{ws.close(1008,"Message rejected");}
+  }
+  webSocketClose(ws){for(const p of this.pending.values())if(p.ws===ws)p.done(null);}
+  webSocketError(ws){this.webSocketClose(ws);}
+}

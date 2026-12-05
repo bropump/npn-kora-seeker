@@ -1,0 +1,22 @@
+[package]
+name = "neiro-seeker"
+version = "0.1.0"
+edition = "2021"
+[lib]
+crate-type = ["cdylib"]
+[dependencies]
+kora-lib = { path = "../../kora/crates/lib" }
+anyhow = "1"
+jni = "=0.21.1"
+jni22 = { package = "jni", version = "=0.22.4" }
+verify05 = { package = "rustls-platform-verifier", version = "=0.5.3" }
+verify06 = { package = "rustls-platform-verifier", version = "=0.6.2" }
+verify07 = { package = "rustls-platform-verifier", version = "=0.7.0" }
+tokio = { version = "1", features = ["rt-multi-thread","sync"] }
+async-trait = "0.1"
+solana-sdk = "=4.1.0"
+solana-keychain = { version = "=2.1.0-beta.1", default-features = false, features = ["sdk-v4","memory"] }
+toml = "1"
+solana-system-interface = { version = "2", features = ["bincode"] }
+spl-token-interface = "3"
+spl-associated-token-account-interface = "2"

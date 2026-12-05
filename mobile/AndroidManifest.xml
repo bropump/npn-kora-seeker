@@ -1,0 +1,24 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+  <uses-permission android:name="android.permission.INTERNET"/>
+  <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+  <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+  <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED"/>
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+  <uses-permission android:name="android.permission.WAKE_LOCK"/>
+  <queries><intent><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="solana-wallet"/></intent><intent><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="connect.solanamobile.com"/></intent></queries>
+  <application android:label="NPN Kora" android:theme="@style/NpnApp" android:allowBackup="false" android:usesCleartextTraffic="true" android:extractNativeLibs="true" android:icon="@drawable/neiro_coin">
+    <activity android:name=".MainActivity" android:exported="true" android:windowSoftInputMode="stateAlwaysHidden|adjustResize">
+      <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
+    </activity>
+    <activity android:name=".ListingActivity" android:exported="false"/>
+    <activity android:name=".OwnerActivity" android:windowSoftInputMode="stateAlwaysHidden|adjustResize" android:exported="false"/>
+    <receiver android:name=".ResumeOperator" android:process=":operator" android:exported="false">
+      <intent-filter><action android:name="android.intent.action.BOOT_COMPLETED"/><action android:name="android.intent.action.MY_PACKAGE_REPLACED"/></intent-filter>
+    </receiver>
+    <service android:name=".OperatorService" android:exported="false" android:process=":operator" android:stopWithTask="false" android:foregroundServiceType="specialUse">
+      <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE" android:value="User-started local Kora payment operator serving authenticated peer requests"/>
+    </service>
+  </application>
+</manifest>

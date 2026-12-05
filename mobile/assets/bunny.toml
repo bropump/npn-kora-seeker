@@ -1,0 +1,285 @@
+# NEIRO configuration for official Kora. Choose your fee below.
+# Most operators change pricing and max_allowed_lamports; keep other defaults
+# unless your host or application needs them. Your signer goes in signers.toml.
+# Lines starting with # are comments/examples, not active settings.
+# true enables a setting; false disables it; [] is an empty list.
+# Amounts named lamports use 1 SOL = 1,000,000,000 lamports.
+# Keep one pricing option active. To switch, replace the active settings
+# under [validation.price] with the settings from the chosen example.
+
+[validation.price]
+# OPTION 1 — margin: charge the sponsored cost plus your percentage.
+# The percentage applies to the cost you cover, NOT the amount the user sends.
+# margin = 0.0 means cost only; 0.10 = +10%; 0.20 = +20%; 0.50 = +50%.
+# Example: a sponsored cost worth 10 NEIRO with margin = 0.5 costs the user 15 NEIRO.
+type = "margin"
+margin = 0.5 # Editable example: sponsored cost plus 50%, paid in NEIRO.
+
+# OPTION 2 — fixed: charge the same total NEIRO fee per transaction.
+# Replace the active type/margin lines above with these four lines:
+# type = "fixed"
+# amount = 10000000
+# For fixed pricing, set the token field to the public NEIRO mint from allowed_tokens.
+# strict = true
+# NEIRO has 6 decimals: 1000000 = 1 NEIRO; 10000000 = 10 NEIRO.
+# Set amount to your desired total fee in those smallest units.
+# strict = true rejects transactions whose estimated cost exceeds your fee.
+# strict = false allows you to cover that shortfall from your own SOL.
+
+# OPTION 3 — free: sponsor the transaction without charging the user.
+# Replace the active type/margin lines above with this single line:
+# type = "free"
+# You cover the SOL cost yourself and receive no NEIRO reimbursement.
+
+# Sponsored cost includes required token-account creation (ATA rent) when
+# included in the transaction quoted/signed by Kora. Separate setup payments
+# made outside Kora are not reimbursed retroactively.
+# Your fee is separate from the SOL spending allowance in [validation].
+# After editing: validate the config, restart Kora, verify the live configuration
+# and check a fresh quote. More examples: TUTORIAL.md, section 3.
+
+[kora]
+# Kora request-rate limit (requests per second), separate from client request limits.
+# Raising it allows more load; it does not increase your RPC provider quota.
+rate_limit = 10
+# Per-process global token bucket: 10 requests/second, burst capacity 10.
+# Reject excess RPC requests before body reads/authentication with HTTP 429.
+global_rate_limit = 10
+
+[kora.auth]
+# Access controls for private deployments. The listing runner does not
+# supply API keys, HMAC signatures or CAPTCHA tokens to operators. Enabling
+# these requirements can prevent runner/client access; keep secrets out of this file.
+# Optional: API key for simple authentication
+# api_key = "your-api-key"
+
+# Optional: HMAC secret for signed requests
+# hmac_secret = "your-hmac-secret"
+
+# Optional: Maximum age in seconds for HMAC timestamp validation (default: 300)
+# max_timestamp_age = 300
+
+# Optional: reCAPTCHA v3 secret key for bot protection
+# recaptcha_secret = "your-recaptcha-secret"
+
+# Optional: Minimum reCAPTCHA score threshold (0.0 to 1.0, default: 0.5)
+# recaptcha_score_threshold = 0.5
+
+# Optional: RPC methods that require reCAPTCHA verification
+# protected_methods = ["signTransaction", "signAndSendTransaction", "signBundle", "signAndSendBundle"]
+
+# Lighthouse fee payer protection - adds balance assertions to prevent fee payer drainage
+# IMPORTANT: Only works with signTransaction/signBundle flows, NOT signAndSendTransaction/signAndSendBundle
+# When lighthouse modifies a transaction (adding assertion instruction), existing client signatures
+# become invalid. Use signTransaction → client re-signs → client sends pattern instead.
+[kora.lighthouse]
+enabled = false
+fail_if_transaction_size_overflow = true  # Reject transaction if adding assertion exceeds size limit
+
+# Optional performance cache: reuses fetched account data/prices to reduce
+# repeated work. Requires your own reachable Redis service when enabled.
+# Leave disabled for a basic setup; cached data can be older than live data.
+[kora.cache]
+enabled = false                    # Enable/disable caching (set to true with url to enable)
+url = "redis://localhost:6379"    # Redis address; used when caching is enabled
+default_ttl = 300                  # Default TTL in seconds (5 minutes)
+account_ttl = 60                   # Account data TTL in seconds (1 minute)
+price_ttl = 0                     # Token price TTL in seconds (set to 0 to disable price caching while keeping account caching on)
+
+# Which Kora API operations callers can use. Keep the discovery and quote
+# methods enabled for direct client access. These switches do not grant permissions
+# to spend the payer wallet; transaction policy checks still apply.
+[kora.enabled_methods]
+liveness = true # Health check for the Kora service.
+estimate_transaction_fee = true # Quote the transaction cost and reimbursement before signing.
+get_supported_tokens = true # List tokens advertised by this Kora service.
+sign_transaction = true # NEIRO default: validate, sign and return a transaction without submitting it.
+sign_and_send_transaction = true # Validate, sign and submit an approved transaction.
+get_blockhash = true # Fetch a recent blockhash needed to prepare a transaction.
+get_config = true # Expose supported methods and policy settings for clients.
+get_payer_signer = true # Return the sponsor and payment identities used in preparation.
+get_version = true # Return the Kora version string; not proof of the exact main commit.
+
+[validation]
+# Limits checked before Kora sponsors a transaction. These are separate
+# from what you charge. The SOL allowance is per transaction, not per day,
+# and is not a guarantee that every possible loss is capped at that amount.
+max_allowed_lamports = 250000000 # 0.25 SOL per transaction; operator may choose another allowance
+max_priority_fee_lamports = 100000 # 0.0001 SOL maximum priority fee per transaction
+max_signatures = 10 # Maximum transaction signatures, including the sponsor.
+price_source = "Jupiter" # Converts sponsored costs to token prices; needs your Jupiter key.
+max_price_staleness_slots = 0 # Use Jupiter pricing without an oracle-age cutoff.
+# NEIRO can have an old reference price even when swap quotes are available.
+# This accepts that risk; it does not guarantee current prices or set quote expiry.
+# Choose a positive slot limit if you prefer rejecting older prices.
+allow_durable_transactions = false # Reject durable-nonce transactions (which can remain valid longer).
+cross_cluster_check = false # Optional cross-network check; adds RPC calls when enabled.
+# Other Solana cluster RPCs used by the cross-cluster check; this list does
+# not select the network Kora runs on. Your RPC_URL selects that network.
+cross_cluster_endpoints = [
+    "https://api.mainnet-beta.solana.com",
+    "https://api.devnet.solana.com",
+    "https://api.testnet.solana.com",
+]
+
+# Programs are Solana applications/contracts. "All" admits any program ID;
+# it is not a list of audited or trusted programs and does not guarantee
+# arbitrary-program sponsor safety. See CONFIGURATION.md for the pending fix.
+allowed_programs = "All"
+# Kora token allowlist, using mint addresses (not ticker names).
+allowed_tokens = [
+    "CTg3ZgYx79zrE1MteDVkmkcGniiFrK1hJ6yiabropump", # NEIRO
+]
+# Tokens accepted to reimburse the operator: NEIRO for this network.
+allowed_spl_paid_tokens = ["CTg3ZgYx79zrE1MteDVkmkcGniiFrK1hJ6yiabropump"]
+#allowed_spl_paid_tokens = "All"  # Allow any token to be used for payment,
+# Before publishing an SPL Record listing, add YOUR derived listing account here.
+# Add it with: node runner.ts protect --operator YOUR_PUBLIC_KEY --config /PRIVATE/kora.toml
+# Keep existing deny entries, then restart every Kora instance using that signer.
+# See docs/SPL-RECORD-LISTINGS.md. Do not deny the whole Record program.
+disallowed_accounts = [] # Operator-specific; an empty list does not protect a listing.
+# require_one_of_programs = []  # At least one of these programs must be called. Each must also appear in allowed_programs.
+
+# Permissions over YOUR sponsor wallet, not general user-wallet permissions.
+# false means Kora must not allow the payer to perform that action.
+# Keep these defaults unless you understand the additional payer authority.
+# "authority" means an account allowed to control a token/account; "mint"
+# means a token's definition, while a token account holds someone's balance.
+[validation.fee_payer_policy]
+
+# System Program: native SOL and basic account operations. Account creation
+# and payer-funded SOL transfers are enabled for launch setup/rent. Kora must
+# still collect the configured NEIRO reimbursement. Assignment/allocation remain disabled.
+[validation.fee_payer_policy.system]
+allow_transfer = true            # Sponsor launch funding/rent; payment validation still applies
+allow_assign = false             # Allow fee payer to be authority in System Assign/AssignWithSeed
+allow_create_account = true     # Allow fee payer to be payer in System CreateAccount/CreateAccountWithSeed
+allow_allocate = false           # Allow fee payer to be account in System Allocate/AllocateWithSeed
+
+# Durable nonce accounts extend transaction validity. These switches prevent
+# the payer from managing nonce accounts or withdrawing their SOL.
+[validation.fee_payer_policy.system.nonce]
+allow_initialize = false         # Allow fee payer to initialize nonce accounts
+allow_advance = false            # Allow fee payer to advance nonce accounts
+allow_authorize = false          # Allow fee payer to authorize nonce accounts
+allow_withdraw = false           # Allow fee payer to withdraw from nonce accounts
+
+# Standard SPL tokens: protect the sponsor against moving/burning its tokens,
+# granting delegates (approval to spend), changing authorities, minting tokens,
+# closing token accounts or freezing/thawing balances.
+[validation.fee_payer_policy.spl_token]
+allow_transfer = false           # Allow fee payer to be source in SPL token transfers
+allow_burn = false               # Allow fee payer to burn SPL tokens
+allow_close_account = false      # Allow fee payer to close SPL token accounts
+allow_approve = false            # Allow fee payer to approve SPL token delegates
+allow_revoke = false             # Allow fee payer to revoke SPL token delegates
+allow_set_authority = false      # Allow fee payer to change SPL token authorities
+allow_mint_to = false            # Allow fee payer to mint SPL tokens
+allow_initialize_mint = false    # Allow fee payer to initialize SPL token mints
+allow_initialize_account = false # Allow fee payer to initialize SPL token accounts
+allow_initialize_multisig = false # Allow fee payer to be signer in SPL token multisig initialization
+allow_freeze_account = false     # Allow fee payer to freeze SPL token accounts
+allow_thaw_account = false       # Allow fee payer to thaw SPL token accounts
+allow_withdraw_excess_lamports = false # Allow fee payer to be authority in SPL WithdrawExcessLamports
+allow_unwrap_lamports = false    # Allow fee payer to be authority in SPL UnwrapLamports
+
+# The same payer restrictions for Token-2022, Solana's extended token program.
+[validation.fee_payer_policy.token_2022]
+allow_initialize_interface_extension = false # Deny using the sponsor as metadata or group initialization authority.
+allow_withdraw_withheld_tokens = false # Deny using the sponsor as withheld-fee withdrawal authority.
+allow_reallocate = false        # Do not sponsor Token-2022 account reallocation
+allow_transfer = false           # Allow fee payer to be source in Token2022 transfers
+allow_burn = false               # Allow fee payer to burn Token2022 tokens
+allow_close_account = false      # Allow fee payer to close Token2022 accounts
+allow_approve = false            # Allow fee payer to approve Token2022 delegates
+allow_revoke = false             # Allow fee payer to revoke Token2022 delegates
+allow_set_authority = false      # Allow fee payer to change Token2022 authorities
+allow_mint_to = false            # Allow fee payer to mint Token2022 tokens
+allow_initialize_mint = false    # Allow fee payer to initialize Token2022 mints
+allow_initialize_account = false # Allow fee payer to initialize Token2022 accounts
+allow_initialize_multisig = false # Allow fee payer to be signer in Token2022 multisig initialization
+allow_freeze_account = false     # Allow fee payer to freeze Token2022 accounts
+allow_thaw_account = false       # Allow fee payer to thaw Token2022 accounts
+allow_withdraw_excess_lamports = false # Allow fee payer to be authority in Token2022 WithdrawExcessLamports
+allow_unwrap_lamports = false    # Allow fee payer to be authority in Token2022 UnwrapLamports
+
+# Address lookup tables (ALTs) compress account references in transactions.
+# These switches govern payer participation in managing those tables; they
+# do not simply ban transactions that use an existing lookup table.
+[validation.fee_payer_policy.alt]
+allow_create = false            # Allow fee payer to be authority/payer in ALT CreateLookupTable
+allow_extend = false            # Allow fee payer to be authority/payer in ALT ExtendLookupTable
+allow_freeze = false            # Allow fee payer to be authority in ALT FreezeLookupTable
+allow_deactivate = false        # Allow fee payer to be authority in ALT DeactivateLookupTable
+allow_close = false             # Allow fee payer to be authority in ALT CloseLookupTable
+
+[validation.token_2022]
+# Token launches can initialize/update Token-2022 metadata through CPIs.
+# Requires the metadata reconstruction fix merged in upstream main d5a7e64.
+allow_token_metadata_instructions = true
+# Transfer hooks let a token invoke extra program logic during transfers.
+# This preset rejects transfer hooks; changing it changes accepted token behavior.
+transfer_hook_policy = "deny_all"
+# Optional blocks for features attached to a token mint. Uncomment entries
+# to block them. Every entry below is commented out, so this list is empty;
+# the separate transfer-hook policy above still applies.
+blocked_mint_extensions = [
+    # "confidential_transfer_mint",     # Confidential transfer configuration for the mint
+    # "confidential_mint_burn",         # Confidential mint and burn configuration
+    # "transfer_fee_config",            # Transfer fee configuration
+    # "mint_close_authority",           # Authority allowed to close the mint
+    # "interest_bearing_config",        # Interest-bearing token configuration
+    # "non_transferable",               # Makes tokens non-transferable
+    # "permanent_delegate",             # Permanent delegate for the mint
+    # "transfer_hook",                  # Block tokens with transfer hooks
+    # "pausable",                       # Block pausable tokens
+]
+# Optional blocks for features on individual token accounts. Again, commented
+# entries are examples, not active blocks. Blocking features reduces compatibility.
+blocked_account_extensions = [
+    # "confidential_transfer_account", # Confidential transfer state for the account
+    # "non_transferable_account",      # Non-transferable token account
+    # "transfer_hook_account",          # Transfer hook state for the account
+    # "pausable_account",               # Pausable token account state
+    # "memo_transfer",                  # Requires memo for transfers
+    # "cpi_guard",                      # Prevents certain CPI calls
+    # "immutable_owner",                # Account owner cannot be changed
+    # "default_account_state",          # Default state for new accounts
+]
+
+[metrics]
+# Monitoring for tools such as Prometheus: request/service statistics.
+# This does not send alerts by itself; configure your monitoring separately.
+enabled = true
+endpoint = "/metrics" # HTTP path used by your monitoring collector.
+port = 8080  # Same port as main server, or separate port like 9090
+scrape_interval = 60 # Metrics interval in seconds.
+
+[metrics.fee_payer_balance]
+# Include sponsor SOL balance in monitoring; does not refill the wallet.
+enabled = true
+expiry_seconds = 30 # Balance metric cache lifetime in seconds.
+
+[kora.usage_limit]
+# Optional transaction/instruction usage quotas, separate from requests/second.
+# Requires configured rules and shared storage; disabled in this basic preset.
+enabled = false
+cache_url = "redis://redis:6379" # Redis for usage accounting when enabled.
+fallback_if_unavailable = false # Reject rather than bypass limits if storage fails.
+rules = [] # No usage rules configured; this does not impose a daily SOL budget.
+
+[kora.plugins]
+# Optional extra transaction-processing features; none enabled here.
+# Adding a plugin can change the supported payment flow; consult upstream first.
+# Enabled transaction plugins for sign/signAndSend flows.
+# Available values: "gas_swap"
+enabled = []
+
+[kora.bundle]
+# Optional multi-transaction bundle flow. Ordinary sign-and-send works without it.
+enabled = false
+
+[kora.bundle.jito]
+# Jito submission/simulation services used if bundle support is enabled.
+block_engine_url = "https://mainnet.block-engine.jito.wtf"
+# simulate_bundle_url = "https://mainnet.rpc.jito.wtf"  # Required when bundle.enabled = true
