@@ -29,10 +29,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private TextView solMetric,earnedMetric,custody;
     private final Button[] withdrawButtons=new Button[2],fundButtons=new Button[2];
     private boolean readingBalance;
-    private String publishedUrl="";
+    private String publishedUrl;
     private long nextBalance;
     
-    private void refreshSoon(){nextBalance=0;publishedUrl="";}
+    private void refreshSoon(){nextBalance=0;}
     private String shortAddress(String a){return a.length()<12?a:a.substring(0,5)+"…"+a.substring(a.length()-5);}
     private boolean autoSetup;
     private boolean wasRunning;
@@ -44,7 +44,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private Button start, stop, probe, connect;
     private String secret, advanced;
     private JSONObject saved=new JSONObject();
-    private boolean starting;
+    private boolean starting, stopRequested;
+    private long runChange;
     private boolean polling=false, resumed=false, verifying=false;
     private final Handler ui=new Handler(Looper.getMainLooper());
     private final ExecutorService io=Executors.newCachedThreadPool();
@@ -54,7 +55,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private EditText field(String label,String value,boolean password){return layout.input(col,label,value,password);}
     private void group(int page,String name){col=layout.card(page,false);line(name,19,true);}
     @Override public void onCreate(Bundle b){
-        super.onCreate(b);prefs=getSharedPreferences("settings",MODE_PRIVATE);
+        super.onCreate(b);stopRequested=b!=null && b.getBoolean("stopRequested");prefs=getSharedPreferences("settings",MODE_PRIVATE);
         prefs.edit().remove("wallet").remove("withdrawAddress").remove("payoutKey").apply();
         getSharedPreferences("wallet-association",0).edit().clear().apply();
         String settingsError="";try{saved=SettingsVault.load(prefs);}catch(Exception e){settingsError="Could not read saved settings. Review the fields before starting."; }
@@ -70,7 +71,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         details=layout.label(col,"Start to create your operator wallet.",15,0xffe6f4e3,false);
         start=layout.action(col,"Start",true,()->{autoSetup=true;startNode();});
         setupButton=layout.action(col,"Fund SOL",true,()->openMoney(true));setupButton.setVisibility(View.GONE);
-        stop=layout.action(col,"Stop operator",false,()->startService(new Intent(this,OperatorService.class).setAction(OperatorService.STOP)));
+        stop=layout.action(col,"Stop operator",false,this::stopNode);
         stop.setVisibility(View.GONE);
         col=layout.card(0,false);
         addWalletActions(col,0);
@@ -188,7 +189,15 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 .setNeutralButton("Use form",(d,w)->{advanced="";prefs.edit().remove("advanced").apply();applyAdvanced();note("Form settings selected.");}).setNegativeButton("Cancel",null).show();
         }catch(Exception e){note(e.getMessage());}
     }
+    private void stopNode(){
+        stopRequested=true;starting=false;autoSetup=false;runChange++;
+        display(status,"Stopping…");display(details,"Disconnecting your operator.");
+        stop.setEnabled(false);setupButton.setVisibility(View.GONE);
+        try{startService(new Intent(this,OperatorService.class).setAction(OperatorService.STOP));}
+        catch(RuntimeException e){stopRequested=false;note("Couldn’t stop the operator. Try again.");}
+    }
     private void startNode(){
+        if(stopRequested || starting)return;
         try{
             String endpoint=rpc.getText().toString().trim();Chain.requireHttps(endpoint);
             String relayOrigin="NeiroPay";
@@ -202,7 +211,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             Intent i=new Intent(this,OperatorService.class).putExtra("publicPayments",false).putExtra("relay",relayOrigin).putExtra("rpc",endpoint).putExtra("jupiter",j).putExtra("config",cfg).putExtra("token",secret);
             if(checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS},23);
-            starting=true;ui.postDelayed(()->starting=false,3500);startForegroundService(i);display(status,"Starting…");start.setEnabled(false);note("");
+            runChange++;long change=runChange;startForegroundService(i);starting=true;ui.postDelayed(()->{if(runChange==change)starting=false;},3500);display(status,"Starting…");start.setEnabled(false);note("");
         }catch(Exception e){note(e.getMessage());}
     }
     private JSONObject operatorInfo(){
@@ -261,7 +270,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             ui.post(()->{readingBalance=false;if(isDestroyed()||!pub.equals(operatorInfo().optString("payer")))return;
                 display(solMetric,solText);display(earnedMetric,earnedText);display(operatingBalance,solText+"   ·   "+heldText);
                 display(custody,shortAddress(pub)+"  ·  Android Keystore\n"+info.optString("storage")+". This phone signs Kora payments.");
-                publishedUrl=chainUrl;
+                if(canLeave!=null)publishedUrl=chainUrl;
                 if(canLeave!=null)leaveButton.setVisibility(canLeave?View.VISIBLE:View.GONE);
                 if(announce)note("Balances refreshed.");
             });
@@ -349,14 +358,19 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     }
     private final Runnable tick=new Runnable(){public void run(){
         if(!resumed)return;
-        if(!polling){polling=true;String token=secret;
+        if(!polling){polling=true;String token=secret;long change=runChange;
             io.execute(()->{
                 String version=null, file="";
                 try{version=Rpc.call("getVersion",token,800).getString("version");}catch(Exception ignored){}
                 try{file=new String(Files.readAllBytes(OperatorService.statusFile(MainActivity.this).toPath()),StandardCharsets.UTF_8);}catch(Exception ignored){}
                 final String v=version,f=file;ui.post(()->{
-                    polling=false;if(!resumed)return;boolean ok=v!=null;
-                    boolean waiting=(f.startsWith("Starting") || f.startsWith("Waiting")) && servicePresent();
+                    polling=false;if(!resumed || change!=runChange)return;
+                    boolean present=servicePresent();
+                    if(!present)stopRequested=false;
+                    boolean stopping=present && (stopRequested || f.equals("Stopped") && !starting);
+                    boolean runningService=present && !stopping && f.equals("Running");
+                    boolean ok=runningService && v!=null;
+                    boolean waiting=present && !stopping && (f.startsWith("Starting") || f.startsWith("Waiting"));
                     JSONObject info=operatorInfo();String url=info.optString("url"),member="",link="";
                     try{member=new String(Files.readAllBytes(new File(getFilesDir(),"membership-status").toPath()),StandardCharsets.UTF_8);link=new String(Files.readAllBytes(new File(getFilesDir(),"relay-status").toPath()),StandardCharsets.UTF_8);}catch(Exception ignored){}
                     boolean connected=ok && link.equals("Connected"),needsSol=member.startsWith("Fund SOL"),repair=member.startsWith("Set up NEIRO"),ready=member.startsWith("Ready to list")||repair,listed=member.startsWith("Listed");
@@ -367,11 +381,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     boolean joined=last.startsWith("Listing transaction finalized") && ready && System.currentTimeMillis()-receipts.getLong("finalizedAt",0)<30000;
                     receiptButton.setVisibility(pending||!last.isEmpty()?View.VISIBLE:View.GONE);
                     receiptButton.setText(pending?"View pending listing":"View listing receipt");
-                    display(status,!ok?(waiting?"Starting…":f.startsWith("Startup failed")?"Unable to start":"Stopped"):listed?(connected?"Running":"Connecting…"):pending?"Listing submitted":joined?"Listing finalized":needsSol?"Needs SOL":repair?"NEIRO account needed":ready?"Ready for setup":"Checking setup…");
-                    String hint=!ok?(waiting?"Connecting to mainnet.":f.startsWith("Startup failed")?f:"Start to bring your operator online."):listed?(connected?"Online and accepting eligible payments.":"Connecting your listed operator URL."):pending?"Check your transaction receipt for confirmation.":joined?"Checking the public operator before accepting payments.":needsSol?member.replace("Fund SOL · ","") :repair?"Create the account that receives your NEIRO fees.":ready?"Review the rent refund and network fee before joining.":"Verifying your listing on mainnet.";
-                    display(details,hint);
                     boolean showUrl=!url.isEmpty() && ((ok && listed) || url.equals(publishedUrl));
-                    display(relayInfo,showUrl?url:"Available after your mainnet listing is finalized");
+                    display(status,stopping?"Stopping…":!ok?(waiting?"Starting…":runningService?"Checking operator…":f.startsWith("Startup failed")?"Unable to start":showUrl?"Listed · Offline":"Stopped"):listed?(connected?"Running":link.equals("Reconnecting")?"Reconnecting…":"Connecting…"):pending?"Listing submitted":joined?"Listing finalized":needsSol?"Needs SOL":repair?"NEIRO account needed":ready?"Ready for setup":"Checking setup…");
+                    String hint=stopping?"Disconnecting your operator.":!ok?(waiting?"Connecting to mainnet.":runningService?"Waiting for local Kora to respond.":f.startsWith("Startup failed")?f:showUrl?"Start to serve payments at your existing URL.":"Start to bring your operator online."):listed?(connected?"Online and accepting eligible payments.":"Connecting your listed operator URL."):pending?"Check your transaction receipt for confirmation.":joined?"Checking the public operator before accepting payments.":needsSol?member.replace("Fund SOL · ","") :repair?"Create the account that receives your NEIRO fees.":ready?"Review the rent refund and network fee before joining.":"Verifying your listing on mainnet.";
+                    display(details,hint);
+                    display(relayInfo,showUrl?url:publishedUrl==null&&!url.isEmpty()?"Checking mainnet listing…":"Available after your mainnet listing is finalized");
                     copyUrlButton.setVisibility(showUrl?View.VISIBLE:View.GONE);
                     display(identity,info.has("payer")?info.optString("payer")+"\n"+info.optString("storage"):"Start to create your operator wallet.");
                     walletAvailability(!info.optString("payer").isEmpty());
@@ -380,16 +394,17 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     setupButton.setOnClickListener(view->{if(needsSol)openMoney(true);else openListing(false);});
                     setupButton.setVisibility(ok&&!pending&&!joined&&(needsSol||ready)?View.VISIBLE:View.GONE);
                     if(resumed && ok && ready && !pending && !joined && autoSetup && !isFinishing()){
-                        autoSetup=false;ui.post(()->{if(resumed)openListing(false);});
+                        autoSetup=false;ui.post(()->{if(resumed && change==runChange && !stopRequested)openListing(false);});
                     }
                     wasRunning=ok;
-                    stop.setVisibility(ok||waiting?View.VISIBLE:View.GONE);start.setVisibility(ok||waiting?View.GONE:View.VISIBLE);
-                    if(ok)starting=false;else if(starting && !f.startsWith("Startup failed"))display(status,"Starting…");start.setEnabled(!ok&&!starting&&!waiting);stop.setEnabled(ok||waiting);probe.setEnabled(ok);
+                    boolean active=runningService||waiting||stopping;
+                    stop.setVisibility(active?View.VISIBLE:View.GONE);start.setVisibility(active?View.GONE:View.VISIBLE);
+                    if(ok)starting=false;else if(starting && !f.startsWith("Startup failed"))display(status,"Starting…");start.setEnabled(!active&&!starting);stop.setEnabled(active&&!stopping);probe.setEnabled(ok);
                 });
             });
         }ui.postDelayed(this,1500);
     }};
-    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putInt("tab",layout.tab);}
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putInt("tab",layout.tab);b.putBoolean("stopRequested",stopRequested);}
     @Override public void onResume(){super.onResume();resumed=true;refreshSoon();ui.post(tick);}
     @Override public void onPause(){super.onPause();resumed=false;ui.removeCallbacks(tick);}
     @Override public void onDestroy(){super.onDestroy();io.shutdown();}

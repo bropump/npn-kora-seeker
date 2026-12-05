@@ -17,6 +17,7 @@ final class Relay implements AutoCloseable {
     static final Set<String> METHODS=Set.of("liveness","getVersion","getConfig","getBlockhash","getPayerSigner","getSupportedTokens","estimateTransactionFee","signTransaction","signAndSendTransaction");
     final String origin, payer, token;
     volatile boolean payments;
+    volatile boolean policyVerified=true;
     synchronized void setPayments(boolean allowed){if(payments!=allowed){payments=allowed;dropSocket();}}
     static String managedOrigin(byte[] address){
         String alphabet="abcdefghijklmnopqrstuvwxyz234567";StringBuilder out=new StringBuilder();int acc=0,bits=0;
@@ -58,7 +59,7 @@ final class Relay implements AutoCloseable {
         int delay=1;
         while(!stopped){
             CountDownLatch ended=new CountDownLatch(1);
-            final boolean[] authenticated={false};
+            final java.util.concurrent.atomic.AtomicBoolean authenticated=new java.util.concurrent.atomic.AtomicBoolean();
             final java.util.concurrent.atomic.AtomicLong lastPong=new java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime());
             try{
                 WebSocket ws=new WebSocketFactory().setConnectionTimeout(8000).createSocket("wss"+origin.substring(5)+"/connect"+(origin.equals("https://seeker.neiropay.com")?"/"+payer:""));
@@ -70,17 +71,17 @@ final class Relay implements AutoCloseable {
                         try{
                             if(stopped || w!=current || text.length()>65536)throw new IllegalStateException();
                             JSONObject m=new JSONObject(text);String type=m.getString("type");
-                            if(type.equals("challenge") && !authenticated[0]){
+                            if(type.equals("challenge") && !authenticated.get()){
                                 String n=m.getString("nonce");if(!n.matches("[A-Za-z0-9_-]{43}"))throw new IllegalArgumentException();
                                 byte[] msg=("\0NeiroPayRelay/1\n"+origin+"\n"+payer+"\n"+n).getBytes(StandardCharsets.UTF_8);msg[0]=(byte)255;
                                 String sig=Base64.encodeToString(key.sign(msg),Base64.NO_WRAP);
                                 w.sendText(new JSONObject().put("type","auth").put("payments",payments).put("payer",payer).put("signature",sig).toString());
-                            }else if(type.equals("ready") && !authenticated[0]){
-                                authenticated[0]=true;status.update("Connected");
-                            }else if(type.equals("request") && authenticated[0]){
+                            }else if(type.equals("ready") && !authenticated.get()){
+                                authenticated.set(true);status.update("Connected");
+                            }else if(type.equals("request") && authenticated.get()){
                                 String ticket=m.getString("ticket");JSONObject body=m.getJSONObject("body");
                                 if(!ticket.matches("[a-f0-9-]{36}") || !METHODS.contains(body.optString("method")) || !slots.tryAcquire())throw new IllegalArgumentException();
-                                if(!payments && (body.optString("method").equals("signTransaction")||body.optString("method").equals("signAndSendTransaction"))){
+                                if((!payments || !policyVerified) && (body.optString("method").equals("signTransaction")||body.optString("method").equals("signAndSendTransaction"))){
                                     slots.release();JSONObject denied=new JSONObject().put("jsonrpc","2.0").put("id",body.opt("id")).put("error",new JSONObject().put("code",-32601).put("message","Operator has not enabled public sponsorship"));
                                     w.sendText(new JSONObject().put("type","reply").put("ticket",ticket).put("body",denied).toString());return;
                                 }
@@ -88,6 +89,7 @@ final class Relay implements AutoCloseable {
                                     try{
                                         JSONObject reply;
                                         try{
+                                            if((!policyVerified || !payments) && body.optString("method").startsWith("sign"))throw new IllegalStateException();
                                             reply=Rpc.forward(body,token,100000);
                                             // Upstream transport errors can include the provider URL. Only return the error code publicly.
                                             if(reply.has("error"))reply.put("error",new JSONObject().put("code",reply.getJSONObject("error").optInt("code",-32000)).put("message","Operator rejected the request. Check policy, funding or RPC availability."));
@@ -101,12 +103,14 @@ final class Relay implements AutoCloseable {
                     }
                 });
                 ws.connect();
+                long authDeadline=android.os.SystemClock.elapsedRealtime()+15000;
                 while(!stopped && !ended.await(10,TimeUnit.SECONDS)){
-                    if(android.os.SystemClock.elapsedRealtime()-lastPong.get()>50000){dropSocket();break;}
+                    long now=android.os.SystemClock.elapsedRealtime();
+                    if((!authenticated.get() && now>authDeadline) || now-lastPong.get()>50000){dropSocket();break;}
                 }
             }catch(Exception ignored){}finally{WebSocket w=current;current=null;if(w!=null)w.disconnect();}
             if(!stopped){
-                status.update("Reconnecting");if(authenticated[0])delay=1;
+                status.update("Reconnecting");if(authenticated.get())delay=1;
                 try{Thread.sleep(1000L*delay);}catch(InterruptedException ignored){}
                 delay=Math.min(30,delay*2);
             }

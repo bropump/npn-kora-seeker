@@ -58,3 +58,23 @@ test('join enables the route and leave immediately denies new requests before re
 test('rejects a configured RPC on another chain',async()=>{
   await assert.rejects(isListed(payer,url,async()=>Response.json({id:1,result:payer}),'https://registry.invalid'),/mainnet/);
 });
+
+test('throttled registry keeps an admitted socket through retry, then enforces removal',async t=>{
+  let limited=true, value=account(), closed=false, alarm=0;
+  let attachment={ready:true,payer,publicUrl:url,verifiedAt:Date.now(),nextCheck:0};
+  t.mock.method(globalThis,'fetch',async (...args)=>limited?new Response(null,{status:429}):rpc(value)(...args));
+  const ws={deserializeAttachment:()=>attachment,serializeAttachment:d=>{attachment=d;},close:()=>{closed=true;},get readyState(){return closed?3:1;}};
+  const relay={env:{},ctx:{getWebSockets:()=>[ws],storage:{setAlarm:async when=>{alarm=when;}}}};
+  await OperatorRelay.prototype.alarm.call(relay);assert.equal(closed,false);assert.ok(alarm>Date.now());
+  limited=false;attachment.nextCheck=0;
+  await OperatorRelay.prototype.alarm.call(relay);assert.equal(closed,false);assert.ok(attachment.verifiedAt>0);
+  value=null;attachment.nextCheck=0;
+  await OperatorRelay.prototype.alarm.call(relay);assert.equal(closed,true);
+});
+test('a sustained registry outage eventually expires an idle socket',async t=>{
+  t.mock.method(globalThis,'fetch',async()=>new Response(null,{status:503}));
+  let closed=false;
+  const ws={deserializeAttachment:()=>({ready:true,payer,publicUrl:url,verifiedAt:Date.now()-300001}),serializeAttachment:()=>{},close:()=>{closed=true;},get readyState(){return closed?3:1;}};
+  await OperatorRelay.prototype.alarm.call({env:{},ctx:{getWebSockets:()=>[ws],storage:{}}});
+  assert.equal(closed,true);
+});

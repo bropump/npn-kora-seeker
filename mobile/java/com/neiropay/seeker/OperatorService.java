@@ -50,7 +50,7 @@ public class OperatorService extends Service {
         }else if(relay==null){
             relayStatus("Connecting");
             relay=new Relay(this,relayOrigin,operatorKey,peerToken,listed,this::relayStatus);
-        }else relay.setPayments(listed);
+        }else {relay.setPayments(listed);relay.policyVerified=true;}
     }
     private void syncMembership(){
         try{
@@ -66,11 +66,16 @@ public class OperatorService extends Service {
             long cost=entry.setupCost();
             long reserve=((Number)Chain.call(sessionRpc,"getMinimumBalanceForRentExemption",new org.json.JSONArray().put(0))).longValue();
             writeMembership(balance<cost+reserve?"Fund SOL · "+entry.fundingTerms():entry.recordMatches?"Set up NEIRO fee account":"Ready to list · approve setup");
-        }catch(Exception e){updateRelay(false);writeMembership("Checking mainnet listing…");}
+        }catch(Exception e){
+            Relay current=relay;
+            if(current!=null)current.policyVerified=false;
+            writeMembership("Checking mainnet listing…");
+        }
     }
 
     private boolean publicPayments;
-    private void relayStatus(String value){
+    private synchronized void relayStatus(String value){
+        if(stopping && !"Offline".equals(value))return;
         connectedState=value;
         try{android.util.AtomicFile f=new android.util.AtomicFile(new File(getFilesDir(),"relay-status"));FileOutputStream stream=f.startWrite();
             try{stream.write(value.getBytes(StandardCharsets.UTF_8));f.finishWrite(stream);}catch(Exception e){f.failWrite(stream);}
@@ -92,7 +97,8 @@ public class OperatorService extends Service {
         state("Running");
         getSystemService(NotificationManager.class).notify(23,notice("Kora is serving mainnet peer requests"));
     }
-    private void state(String value) {
+    private synchronized void state(String value) {
+        if(stopping && !"Stopped".equals(value))return;
         AtomicFile file = new AtomicFile(statusFile(this));
         FileOutputStream out = null;
         try {
@@ -128,8 +134,7 @@ public class OperatorService extends Service {
             return START_STICKY;
         }
         if (intent!=null && STOP.equals(intent.getAction())) {
-            synchronized(this){stopping=true;forget(this);}
-            state("Stopped");
+            synchronized(this){stopping=true;forget(this);relayStatus("Offline");state("Stopped");}
             if(active){Engine.stop();worker.interrupt();}
             stopSelf();return START_NOT_STICKY;
         }

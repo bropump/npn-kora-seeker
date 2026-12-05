@@ -1,5 +1,6 @@
 import {DurableObject} from "cloudflare:workers";
 import {isListed} from './membership.mjs';
+const registryInterval=60000, registryRetry=30000, maxUnverifiedIdle=300000;
 const enc=new TextEncoder(), base58="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const methods=new Set(["signTransaction","signAndSendTransaction","getVersion","getConfig","getPayerSigner","getBlockhash","getSupportedTokens","estimateTransactionFee","liveness"]);
 const response=(body,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store","access-control-allow-origin":"*"}});
@@ -46,7 +47,7 @@ export class OperatorRelay extends DurableObject{
     if(connectPath(u) && req.method==="GET" && req.headers.get("Upgrade")?.toLowerCase()==="websocket"){
       const now=Date.now();
       for(const w of this.ctx.getWebSockets()){const d=w.deserializeAttachment();if(!d.ready && now>d.until)w.close(1008,"Expired");}
-      if(this.ctx.getWebSockets().length>=12)return response({error:"Busy"},429);
+      if(this.ctx.getWebSockets().filter(w=>w.readyState===1).length>=12)return response({error:"Busy"},429);
       const pair=new WebSocketPair(),ws=pair[1];this.ctx.acceptWebSocket(ws);
       const nonce=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
       ws.serializeAttachment({payer:identity.payer,origin:u.origin,path:u.pathname,nonce,ready:false,until:now+8000});
@@ -70,6 +71,12 @@ export class OperatorRelay extends DurableObject{
       return w.readyState===1 && d?.ready && d.publicUrl===publicUrl;
     });
     if(!ws)return response({error:"Operator offline"},503);
+    // Arrival here means the edge just checked the finalized record. Active
+    // operators can also renew their idle verification deadline through traffic.
+    const attachment=ws.deserializeAttachment(),now=Date.now();
+    if(!attachment.verifiedAt || now-attachment.verifiedAt>=registryRetry){
+      ws.serializeAttachment({...attachment,verifiedAt:now,nextCheck:now+registryInterval});
+    }
     if((body.method==="signTransaction"||body.method==="signAndSendTransaction") && !ws.deserializeAttachment().payments)
       return response({jsonrpc:"2.0",id:body.id,error:{code:-32601,message:"Public sponsorship is disabled on this operator"}});
     if(this.pending.size>=12)return response({error:"Operator busy"},429);
@@ -92,9 +99,11 @@ export class OperatorRelay extends DurableObject{
         const valid=await crypto.subtle.verify("Ed25519",key,Uint8Array.from(atob(m.signature),c=>c.charCodeAt(0)),proof);
         if(!valid)throw Error();
         const publicUrl=d.origin==="https://"+managed?d.origin+"/"+d.payer:d.origin+"/";
-        if(!await isListed(d.payer,publicUrl,fetch,this.env.REGISTRY_MAINNET_RPC))throw Error();
+        // The edge verified the listing before opening this short-lived challenge.
+        // Every public call independently checks finalized membership again.
+        if(Date.now()>d.until || ws.readyState!==1)throw Error();
         for(const other of this.ctx.getWebSockets())if(other!==ws&&other.deserializeAttachment().ready){other.serializeAttachment({ready:false,until:0});other.close(1000,"Reconnected");}
-        ws.serializeAttachment({ready:true,payments:m.payments===true,payer:d.payer,publicUrl});
+        ws.serializeAttachment({ready:true,payments:m.payments===true,payer:d.payer,publicUrl,verifiedAt:Date.now(),nextCheck:Date.now()+registryInterval});
         ws.send(JSON.stringify({type:"ready"}));return;
       }
       if(!d.publicUrl || m.type!=="reply")throw Error();
@@ -105,15 +114,28 @@ export class OperatorRelay extends DurableObject{
     for(const ws of this.ctx.getWebSockets()){
       const d=ws.deserializeAttachment();
       if(!d?.ready){if(Date.now()>d?.until)ws.close(1008,"Expired");continue;}
-      let valid=false;
-      try{valid=!!d.publicUrl && await isListed(d.payer,d.publicUrl,fetch,this.env.REGISTRY_MAINNET_RPC);}catch{}
-      if(!valid){ws.serializeAttachment({ready:false,until:0});ws.close(1008,"Listing unavailable");}
+      if(ws.readyState!==1 || d.nextCheck>Date.now())continue;
+      try{
+        if(d.publicUrl && await isListed(d.payer,d.publicUrl,fetch,this.env.REGISTRY_MAINNET_RPC)){
+          ws.serializeAttachment({...d,verifiedAt:Date.now(),nextCheck:Date.now()+registryInterval});
+          continue;
+        }
+      }catch{
+        // Fail closed on traffic at the edge, but preserve an authenticated idle
+        // connection across a short provider outage. Limit idle resource use.
+        const lastVerified=ws.deserializeAttachment().verifiedAt ?? Date.now();
+        if(d.publicUrl && Date.now()-lastVerified<maxUnverifiedIdle){
+          ws.serializeAttachment({...d,verifiedAt:lastVerified,nextCheck:Date.now()+registryRetry});
+          continue;
+        }
+      }
+      ws.serializeAttachment({ready:false,until:0});ws.close(1008,"Listing unavailable");
     }
     let next=Infinity;
     for(const ws of this.ctx.getWebSockets()){
       if(ws.readyState!==1)continue;
       const d=ws.deserializeAttachment();
-      next=Math.min(next,d?.ready?Date.now()+60000:d.until+1);
+      next=Math.min(next,d?.ready?d.nextCheck:d.until+1);
     }
     if(Number.isFinite(next))await this.ctx.storage.setAlarm(next);
   }
