@@ -1,0 +1,14 @@
+{
+  "name": "npn-seeker-rpc",
+  "private": true,
+  "version": "0.18.0",
+  "type": "module",
+  "scripts": {
+    "test": "node --test *.test.mjs"
+  },
+  "dependencies": {
+    "@noble/curves": "2.4.0",
+    "asn1js": "4.1.0",
+    "pkijs": "4.0.1"
+  }
+}

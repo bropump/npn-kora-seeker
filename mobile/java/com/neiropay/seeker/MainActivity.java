@@ -24,7 +24,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private SharedPreferences prefs;
     private LinearLayout col;
     private OperatorLayout layout;
-    private TextView relayInfo,activePayment,operatingBalance;
+    private TextView relayInfo,activePayment,operatingBalance,withdrawableNeiro;
     private Button copyUrlButton,setupButton,leaveButton,receiptButton;
     private TextView solMetric,earnedMetric,custody;
     private final Button[] withdrawButtons=new Button[2],fundButtons=new Button[2];
@@ -44,7 +44,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private Button start, stop, probe, connect;
     private String secret, advanced;
     private JSONObject saved=new JSONObject();
-    private boolean starting, stopRequested;
+    private boolean starting, stopRequested, restartForSettings;
     private long runChange;
     private boolean polling=false, resumed=false, verifying=false;
     private final Handler ui=new Handler(Looper.getMainLooper());
@@ -55,12 +55,15 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private EditText field(String label,String value,boolean password){return layout.input(col,label,value,password);}
     private void group(int page,String name){col=layout.card(page,false);line(name,19,true);}
     @Override public void onCreate(Bundle b){
-        super.onCreate(b);stopRequested=b!=null && b.getBoolean("stopRequested");prefs=getSharedPreferences("settings",MODE_PRIVATE);
+        super.onCreate(b);stopRequested=b!=null && b.getBoolean("stopRequested");restartForSettings=b!=null && b.getBoolean("restartForSettings");prefs=getSharedPreferences("settings",MODE_PRIVATE);
         prefs.edit().remove("wallet").remove("withdrawAddress").remove("payoutKey").apply();
         getSharedPreferences("wallet-association",0).edit().clear().apply();
         String settingsError="";try{saved=SettingsVault.load(prefs);}catch(Exception e){settingsError="Could not read saved settings. Review the fields before starting."; }
         if(!saved.has("mainnetSchema") && saved.length()>0){
             saved=new JSONObject();settingsError="Update applied. Review your mainnet RPC and operator policy before starting.";
+        }
+        if(!saved.has("rpcChosen") && "https://api.mainnet-beta.solana.com".equals(saved.optString("rpc"))){
+            try{saved.put("rpc",DEFAULT_RPC);SettingsVault.save(prefs,saved);}catch(Exception e){settingsError="Could not save managed RPC settings.";}
         }
         secret=saved.optString("peer","");advanced=saved.optString("advanced","");
         layout=new OperatorLayout(this);
@@ -86,9 +89,12 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         receiptButton=layout.rowButton(listingActions,"View listing receipt",false,1.4f,()->startActivity(new Intent(this,ListingActivity.class).putExtra("receipt",true)));
         receiptButton.setVisibility(View.GONE);
         leaveButton=layout.leaveAction(col,()->openListing(true));leaveButton.setVisibility(View.GONE);
-        group(1,"Operator wallet");operatingBalance=line("Start to create your operator wallet.",23,true);
+        group(1,"Operator wallet");
+        layout.label(col,"SOL balance",14,OperatorLayout.SUB,true);operatingBalance=line("—",23,true);
+        layout.label(col,"NEIRO available to withdraw",14,OperatorLayout.SUB,true);withdrawableNeiro=line("—",23,true);
         custody=line("",14,false);
         addWalletActions(col,1);
+        button("Swap NEIRO to SOL",()->startActivity(new Intent(this,SwapActivity.class)));
         walletAvailability(!operatorInfo().optString("payer").isEmpty());
         button("Copy deposit address",()->copy("Operator deposit address",operatorInfo().optString("payer")));
         group(2,"What customers pay");prices=new PriceForm(layout,col,prefs);
@@ -108,7 +114,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         group(2,"Network");
         rpc=field("Solana RPC URL",DEFAULT_RPC,true);rpc.setImportantForAutofill(View.IMPORTANT_FOR_AUTOFILL_NO);
         rpc.setText(savedRpc());rpc.setSaveEnabled(false);
-        line("Private RPC URLs are encrypted on this phone.",14,false);
+        line("Managed RPC is included for verified Seekers. You can enter your own HTTPS RPC.",14,false);
         button("Verify mainnet and NEIRO mint",this::verifyMainnet);
         line("Price feed · price.neiropay.app",15,true);
         group(2,"Diagnostics");
@@ -135,7 +141,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     editToml(preset);
                 }catch(Exception e){note("Unable to load the operator template.");}
             }).show());
-        layout.action(col,"Apply settings",true,()->{if(wasRunning){note("Stop Kora on the Node tab, then tap Apply settings to restart.");return;}layout.select(0);startNode();});
+        layout.action(col,"Apply settings",true,()->{layout.select(0);autoSetup=true;startNode(true);});
         
         layout.select(b==null?0:b.getInt("tab",0));note(settingsError);applyAdvanced();stop.setEnabled(false);probe.setEnabled(false);
     }
@@ -154,7 +160,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         if(fund)autoSetup=true;
         startActivity(new Intent(this,OwnerActivity.class).putExtra("fund",fund).putExtra("treasury",""));
     }
-    private String savedRpc(){return saved.optString("rpc",DEFAULT_RPC);}
+    private String savedRpc(){
+        String value=saved.optString("rpc",DEFAULT_RPC);
+        return "https://api.mainnet-beta.solana.com".equals(value) && !saved.has("rpcChosen")?DEFAULT_RPC:value;
+    }
     private void note(String s){layout.note(s);}
     private static void display(TextView view,String value){if(!android.text.TextUtils.equals(view.getText(),value))view.setText(value);}
     static String base58(byte[] input){
@@ -196,17 +205,21 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         try{startService(new Intent(this,OperatorService.class).setAction(OperatorService.STOP));}
         catch(RuntimeException e){stopRequested=false;note("Couldn’t stop the operator. Try again.");}
     }
-    private void startNode(){
+    private void startNode(){startNode(false);}
+    private void startNode(boolean apply){
         if(stopRequested || starting)return;
         try{
             String endpoint=rpc.getText().toString().trim();Chain.requireHttps(endpoint);
             String relayOrigin="NeiroPay";
             String cfg=config(), j="";
             if(secret.isEmpty()){byte[] random=new byte[32];new SecureRandom().nextBytes(random);secret=Base64.encodeToString(random,Base64.URL_SAFE|Base64.NO_WRAP|Base64.NO_PADDING);}
-            saved.put("publicPayments",false).put("relay",relayOrigin).put("mainnetSchema",1).put("rpc",endpoint).put("advanced",advanced).put("peer",secret);SettingsVault.save(prefs,saved);
+            saved.put("rpcChosen",true).put("publicPayments",false).put("relay",relayOrigin).put("mainnetSchema",1).put("rpc",endpoint).put("advanced",advanced).put("peer",secret);SettingsVault.save(prefs,saved);
             if(advanced.isEmpty()){
                 SharedPreferences.Editor editor=prefs.edit().putString("capSol",cap.getText().toString()).putString("rate",rate.getText().toString());
                 prices.save(editor);editor.apply();
+            }
+            if(apply && servicePresent()){
+                stopNode();restartForSettings=true;note("Applying your settings…");return;
             }
             Intent i=new Intent(this,OperatorService.class).putExtra("publicPayments",false).putExtra("relay",relayOrigin).putExtra("rpc",endpoint).putExtra("jupiter",j).putExtra("config",cfg).putExtra("token",secret);
             if(checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)!=android.content.pm.PackageManager.PERMISSION_GRANTED)
@@ -258,17 +271,14 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 Chain.checkMainnet(endpoint);
                 long lamports=((JSONObject)Chain.call(endpoint,"getBalance",new JSONArray().put(pub).put(new JSONObject().put("commitment","confirmed")))).getLong("value");
                 sol=TransferQuote.units(lamports,9)+" SOL";
-                JSONArray accounts=((JSONObject)Chain.call(endpoint,"getTokenAccountsByOwner",new JSONArray().put(pub).put(new JSONObject().put("mint",Chain.NEIRO)).put(new JSONObject().put("encoding","jsonParsed")))).getJSONArray("value");
-                BigInteger tokens=BigInteger.ZERO;
-                for(int n=0;n<accounts.length();n++)tokens=tokens.add(new BigInteger(accounts.getJSONObject(n).getJSONObject("account").getJSONObject("data").getJSONObject("parsed").getJSONObject("info").getJSONObject("tokenAmount").getString("amount")));
-                held=new BigDecimal(tokens,6).stripTrailingZeros().toPlainString()+" NEIRO";
+                held=TransferQuote.units(TransferQuote.operatorNeiro(endpoint,pub),6)+" NEIRO";
             }catch(Exception ignored){}
             try{Listing entry=new Listing(this,endpoint,info.optString("url"),credential,pub);listed=entry.closePreview()>0;if(entry.hasPublishedUrl)verifiedUrl=entry.url;}catch(Exception ignored){}
             try{Earnings tracker=Earnings.get(this);tracker.sync(endpoint,pub);earned=tracker.display(pub)+" NEIRO";}catch(Exception ignored){}
             final String solText=sol,heldText=held,earnedText=earned;
             final Boolean canLeave=listed;final String chainUrl=verifiedUrl;
             ui.post(()->{readingBalance=false;if(isDestroyed()||!pub.equals(operatorInfo().optString("payer")))return;
-                display(solMetric,solText);display(earnedMetric,earnedText);display(operatingBalance,solText+"   ·   "+heldText);
+                display(solMetric,solText);display(earnedMetric,earnedText);display(operatingBalance,solText);display(withdrawableNeiro,heldText);
                 display(custody,shortAddress(pub)+"  ·  Android Keystore\n"+info.optString("storage")+". This phone signs Kora payments.");
                 if(canLeave!=null)publishedUrl=chainUrl;
                 if(canLeave!=null)leaveButton.setVisibility(canLeave?View.VISIBLE:View.GONE);
@@ -366,7 +376,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 final String v=version,f=file;ui.post(()->{
                     polling=false;if(!resumed || change!=runChange)return;
                     boolean present=servicePresent();
-                    if(!present)stopRequested=false;
+                    if(!present){
+                        stopRequested=false;
+                        if(restartForSettings){restartForSettings=false;autoSetup=true;startNode();return;}
+                    }
                     boolean stopping=present && (stopRequested || f.equals("Stopped") && !starting);
                     boolean runningService=present && !stopping && f.equals("Running");
                     boolean ok=runningService && v!=null;
@@ -404,7 +417,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             });
         }ui.postDelayed(this,1500);
     }};
-    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putInt("tab",layout.tab);b.putBoolean("stopRequested",stopRequested);}
+    @Override protected void onSaveInstanceState(Bundle b){super.onSaveInstanceState(b);b.putInt("tab",layout.tab);b.putBoolean("stopRequested",stopRequested);b.putBoolean("restartForSettings",restartForSettings);}
     @Override public void onResume(){super.onResume();resumed=true;refreshSoon();ui.post(tick);}
     @Override public void onPause(){super.onPause();resumed=false;ui.removeCallbacks(tick);}
     @Override public void onDestroy(){super.onDestroy();io.shutdown();}

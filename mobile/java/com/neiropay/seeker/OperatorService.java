@@ -155,12 +155,15 @@ public class OperatorService extends Service {
         try{
             org.json.JSONObject settings;
             if(intent!=null && intent.hasExtra("rpc")){
-                settings=new org.json.JSONObject().put("relay",intent.getStringExtra("relay")).put("publicPayments",intent.getBooleanExtra("publicPayments",false));
+                settings=new org.json.JSONObject().put("rpcChosen",true).put("relay",intent.getStringExtra("relay")).put("publicPayments",intent.getBooleanExtra("publicPayments",false));
                 for(String name:new String[]{"rpc","config","jupiter","token"})settings.put(name,intent.getStringExtra(name));
                 synchronized(this){if(stopping)return;saveSession(settings);}
             }else{
                 byte[] encrypted=new AtomicFile(sessionFile(this)).readFully();
                 settings=SettingsVault.open(new String(encrypted,StandardCharsets.UTF_8));
+            }
+            if(!settings.has("rpcChosen") && "https://api.mainnet-beta.solana.com".equals(settings.optString("rpc"))){
+                settings.put("rpc",Chain.DEFAULT_RPC);synchronized(this){if(stopping)return;saveSession(settings);}
             }
             rpc=settings.getString("rpc");jup=settings.getString("jupiter");token=settings.getString("token");
             if(token.isEmpty())throw new IllegalArgumentException("Missing local pairing credential. Start again.");

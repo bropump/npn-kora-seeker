@@ -31,3 +31,19 @@ The relay source is in `relay/cloudflare`. Its example Wrangler configuration ha
 The managed relay checks the operator’s signed, finalized mainnet listing before opening a phone connection and before forwarding each public request. A missing listing returns 404. A registry outage returns 503. Active sockets are periodically rechecked. A temporary registry error leaves an authenticated connection idle for up to five minutes since its last successful check. Public requests still require a fresh registry check. Confirmed removal closes the socket on recheck. The shared hostname persists when an operator leaves. Its operator path stops serving requests once the RPC sees the finalized removal.
 
 Registry reads use PublicNode’s Solana mainnet RPC by default. For dedicated capacity, use the Worker secret `REGISTRY_MAINNET_RPC` to configure a trusted HTTPS mainnet provider. The relay checks its genesis hash. The Android app uses its own RPC setting. Run `node --test relay/cloudflare/membership.test.mjs` with Node 24 to test relay admission and removal.
+
+### Managed RPC
+
+The Android and native Kora clients send signed requests to the NPN gateway. The gateway checks Android hardware attestation, verified boot, the Seeker model, the Android package and the release signing certificate. A separate device key signs each timestamped request with a single-use nonce. Google’s published trust roots and revocation list are refreshed hourly. Enrollments expire after one day. The gateway limits RPC methods, request sizes and request rates. Custom HTTPS RPC settings remain available.
+
+The gateway is in `relay/gateway`. Install its pinned dependencies with `npm ci`, then run `npm test`. For a deployment, configure the hostname, the expected Android release certificate digest and the Worker secret `TRITON_MAINNET_RPC`. Only the Worker needs the upstream credential. The public Kora relay uses a separate registry lookup.
+
+### Wallet and listing changes
+
+The operator wallet swaps NEIRO to native SOL using a fixed Raydium AMM v4 pool. The app builds the instructions locally, simulates the quote and enforces a 0.5% minimum-output tolerance. It returns temporary account rent to the operator in the same transaction. An owner-approved swap is recorded locally before broadcast. A retry sends the identical signed transaction.
+
+Apply settings restarts Kora with the saved configuration. Changes to advertised fee terms require device approval for a registry write. The operator resumes public sponsorship when its finalized listing matches its local policy.
+
+### License
+
+NPN code is MIT licensed. The bundled nv-websocket-client 2.14 and ZXing core 3.5.3 jars use Apache License 2.0. The rustls-platform-verifier Android library is used under Apache License 2.0. Third-party components and artwork retain their original terms. Kora’s MIT notice and the bundled third-party license files are included.

@@ -1,3 +1,5 @@
+mod managed_rpc;
+mod swap;
 mod listing;
 mod withdraw;
 mod wallet;
@@ -56,8 +58,11 @@ async fn serve(lifecycle:Lifecycle, config_text: String, wallet: wallet::Wallet,
     config.metrics.enabled = false;
     anyhow::ensure!(genesis=="5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" && rpc_url.starts_with("https://"), "An HTTPS Solana mainnet RPC is required");
     anyhow::ensure!(matches!(config.validation.price_source,kora_lib::oracle::PriceSource::Jupiter),"Mainnet operator requires Jupiter pricing");
-    let rpc = get_rpc_client(&rpc_url);
-    anyhow::ensure!(rpc.get_genesis_hash().await.map_err(|_|anyhow!("Cannot verify Solana RPC network"))?.to_string()==genesis, "RPC network changed");
+    let rpc = if rpc_url==managed_rpc::URL {
+        Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_sender(managed_rpc::ManagedRpc,
+            solana_rpc_client::rpc_client::RpcClientConfig::with_commitment(solana_commitment_config::CommitmentConfig::confirmed())))
+    } else {get_rpc_client(&rpc_url)};
+    anyhow::ensure!(rpc.get_genesis_hash().await.map_err(|e|if rpc_url==managed_rpc::URL {anyhow!("Cannot verify managed RPC: {e}")}else{anyhow!("Cannot verify Solana RPC network")})?.to_string()==genesis, "RPC network changed");
     let record_program = Pubkey::from_str("recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5")?;
     let listing=Pubkey::create_with_seed(&wallet.address,"neiro-kora-fees",&record_program)?.to_string();
     if !config.validation.disallowed_accounts.contains(&listing) {config.validation.disallowed_accounts.push(listing);}

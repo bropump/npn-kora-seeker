@@ -27,6 +27,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
     private RadioGroup assets;
     private boolean token;
     private TransferQuote shown;
+    private long unquotedNeiro=-1;
     private int generation;
     private String source(){return fund?connected:payer;}
     private String dest(){return fund?payer:connected;}
@@ -69,7 +70,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         amount=new com.google.android.material.textfield.TextInputEditText(amountField.getContext());amount.setSingleLine(true);amount.setInputType(8194);
         amount.setTextSize(28);amount.setMinHeight(dp(64));amount.setContentDescription("Transfer amount");amountField.addView(amount);
         amount.setText(b!=null?b.getString("amount",""):getIntent().getStringExtra("amount"));
-        available=label("");max=button("Use max",()->{if(shown!=null)amount.setText(TransferQuote.units(shown.maximum(),token?6:9));});
+        available=label("");max=button("Use max",()->{if(shown!=null)amount.setText(TransferQuote.units(shown.maximum(),token?6:9));else if(token && unquotedNeiro>0)amount.setText(TransferQuote.units(unquotedNeiro,6));});
         walletRoute=label("");route();
         if(fund)button("Show deposit address",()->{if(!busy)startActivityForResult(new Intent(this,OwnerActivity.class).putExtra("fund",true).putExtra("depositOnly",true),42);});
         if(!connected.isEmpty())button("Change wallet",()->chooseAccount(false));
@@ -179,20 +180,23 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         if(review==null)return;showRecovery();boolean pending=history.contains("pending");
         review.setEnabled(!busy && !pending);amount.setEnabled(!busy&&!pending);
         assetChoice.enable(!busy&&!pending);
-        max.setVisibility(!busy&&!pending&&shown!=null && shown.maximum()>0?android.view.View.VISIBLE:android.view.View.GONE);
+        max.setVisibility(!busy&&!pending&&((shown!=null && shown.maximum()>0)||(!fund && token && unquotedNeiro>0))?android.view.View.VISIBLE:android.view.View.GONE);
         if(pending)status.setText("Waiting for your previous transfer.");
     }
     private long operatorSol()throws Exception{
         Chain.checkMainnet(rpc);return ((JSONObject)Chain.call(rpc,"getBalance",new JSONArray().put(payer))).getLong("value");
     }
     private void refresh(){
-        final int request=++generation;final boolean selected=token;shown=null;validateInput();status.setText("");
+        final int request=++generation;final boolean selected=token;shown=null;unquotedNeiro=-1;validateInput();status.setText("");
         if(connected.isEmpty()&&fund){available.setText("Your wallet will show the transfer for approval.");return;}
         available.setText("Checking balance…");
         io.execute(()->{try{
             if(connected.isEmpty()){
-                long sol=operatorSol();runOnUiThread(()->{if(!isDestroyed()&&request==generation){
-                    available.setText("Operator balance    "+TransferQuote.units(sol,9)+" SOL");
+                long sol=operatorSol();long neiro=selected?TransferQuote.operatorNeiro(rpc,payer):0;
+                runOnUiThread(()->{if(!isDestroyed()&&request==generation){
+                    unquotedNeiro=selected?neiro:-1;
+                    available.setText(selected?"Available    "+TransferQuote.units(neiro,6)+" NEIRO\nAvailable for fees    "+TransferQuote.units(sol,9)+" SOL":"Available    "+TransferQuote.units(sol,9)+" SOL");
+                    validateInput();
                     if(sol==0)status.setText("Fund the operator with SOL before withdrawing.");
                 }});return;
             }
@@ -213,7 +217,9 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         if(!connected.isEmpty()){prepareReview();return;}
         if(fund){chooseAccount(true);return;}
         busy=true;validateInput();status.setText("Checking operator funds…");io.execute(()->{try{
-            long sol=operatorSol();runOnUiThread(()->{if(isDestroyed())return;busy=false;validateInput();
+            long sol=operatorSol();long neiro=token?TransferQuote.operatorNeiro(rpc,payer):0;
+            runOnUiThread(()->{if(isDestroyed())return;busy=false;validateInput();
+                if(token && rawAmount()>neiro){amountField.setError("Amount exceeds your available NEIRO.");return;}
                 if(sol==0 || (!token && sol<=rawAmount())){status.setText("Insufficient operator SOL for this amount and the network fee.");return;}
                 chooseAccount(true);});
         }catch(Exception e){runOnUiThread(()->{if(!isDestroyed()){busy=false;validateInput();status.setText("Unable to verify funds. Tap Confirm to retry.");}});}});

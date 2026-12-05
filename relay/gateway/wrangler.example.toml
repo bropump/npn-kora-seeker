@@ -1,0 +1,23 @@
+name = "npn-device-rpc-example"
+main = "worker.mjs"
+compatibility_date = "2026-03-01"
+compatibility_flags = ["nodejs_compat"]
+workers_dev = false
+preview_urls = false
+routes = []
+[vars]
+APP_SIGNER_SHA256 = "REPLACE_WITH_YOUR_RELEASE_CERTIFICATE_SHA256"
+[[durable_objects.bindings]]
+name = "DEVICES"
+class_name = "Device"
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Device"]
+[[ratelimits]]
+name = "ENROLLMENT"
+namespace_id = "2"
+simple = { limit = 30, period = 60 }
+[[ratelimits]]
+name = "TRAFFIC"
+namespace_id = "3"
+simple = { limit = 600, period = 60 }

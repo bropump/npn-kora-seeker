@@ -22,5 +22,13 @@ final class Engine {
             }
         }finally{c.disconnect();}
     }
+    static native String swapDraft(String payer,String block,String seed,long amount,long minimum,long rent,boolean unwrap);
+    static String managedRpc(String json)throws Exception{
+        try{return ManagedRpc.send(json);}
+        catch(Exception e){
+            android.util.Log.w("NpnManagedRpc","Transport failure: "+e.getClass().getSimpleName());
+            throw e;
+        }
+    }
     static native void stop();
 }

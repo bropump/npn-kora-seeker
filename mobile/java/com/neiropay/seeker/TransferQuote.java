@@ -14,6 +14,18 @@ final class TransferQuote {
         this.minimum=minimum;this.token=token;this.emptyDestination=emptyDestination;
     }
     static String units(long raw,int decimals){return BigDecimal.valueOf(raw,decimals).stripTrailingZeros().toPlainString();}
+    static long operatorNeiro(String rpc,String payer)throws Exception{
+        String ata=Engine.feeAddress(Listing.key(payer));
+        JSONObject options=new JSONObject().put("encoding","jsonParsed").put("commitment","confirmed");
+        JSONObject response=(JSONObject)Chain.call(rpc,"getAccountInfo",new JSONArray().put(ata).put(options));
+        if(response.get("value")==JSONObject.NULL)return 0;
+        JSONObject account=response.getJSONObject("value");
+        JSONObject info=account.getJSONObject("data").getJSONObject("parsed").getJSONObject("info");
+        JSONObject amount=info.getJSONObject("tokenAmount");
+        Listing.require(Chain.TOKEN_PROGRAM.equals(account.getString("owner")) && Chain.NEIRO.equals(info.getString("mint"))
+            && payer.equals(info.getString("owner")) && "initialized".equals(info.getString("state")) && amount.getInt("decimals")==6,"NEIRO account unavailable.");
+        return new BigDecimal(amount.getString("amount")).longValueExact();
+    }
     long maximum(){return sol<Math.addExact(fee,rent)?0:token?neiro:sol-fee;}
     String problem(long amount){
         if(sol<Math.addExact(fee,rent))return rent>0?"More SOL is needed for the fee and the receiving token account.":"The sending wallet needs SOL for the network fee.";

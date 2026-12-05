@@ -1,4 +1,4 @@
-NPN Kora 0.17.0 · Neiro Payment Network · Solana mainnet
+NPN Kora 0.18.0 · Neiro Payment Network · Solana mainnet
 
 Start and fund
 Tap Start on the Node tab. The Seeker creates its hardware-backed operator wallet. Its public URL activates after Solana finalizes the listing. Open Wallet → Fund SOL, enter an amount and tap Confirm funding. Choose your personal account in the wallet app and approve the transfer there. You can also send funds to the operator’s deposit address or scan its QR code.
@@ -22,3 +22,6 @@ Stop operator takes the phone offline. A verified listing shows Listed · Offlin
 
 Verification
 A physical Seeker registered on mainnet. Its listing and subsequent creation of its canonical NEIRO fee account both reached finality. The public Kora endpoint matched the operator signer and payment address. Android wallet SDK deposits of SOL and NEIRO, atomic setup and exit, nonempty account protection, and earnings accounting were tested on an isolated Solana ledger. A paid customer sponsorship on mainnet remains unverified.
+
+Wallet swaps and settings
+Wallet → Swap NEIRO to SOL shows the available NEIRO and a simulated Raydium quote. Review the minimum SOL received and fee, then approve. Apply settings restarts Kora. A change to advertised pricing opens Update listing for owner approval on the device. Managed RPC uses the Seeker’s hardware proof. Custom HTTPS RPC is available in Settings.
