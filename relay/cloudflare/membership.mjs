@@ -1,0 +1,47 @@
+import {readRecord, recordAddress} from './record.mjs';
+
+const MAINNET = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+const RPC = 'https://solana-rpc.publicnode.com';
+
+async function rpcCall(rpc,method,params,rpcFetch) {
+  const response = await rpcFetch(rpc, {
+    method: 'POST',
+    redirect: 'manual',
+    headers: {'Content-Type':'application/json','Cache-Control':'no-store'},
+    body: JSON.stringify({jsonrpc:'2.0',id:1,method,params}),
+    signal: AbortSignal.timeout(6000),
+  });
+  if (!response.ok) {
+    console.warn('Registry HTTP status', response.status);
+    throw Error('Registry unavailable');
+  }
+  const reply = await response.json();
+  if (reply.error) console.warn('Registry RPC error', Number(reply.error.code));
+  if (reply.error || reply.id !== 1 || !Object.hasOwn(reply,'result')) throw Error('Incomplete registry response');
+  return reply.result;
+}
+
+let checkedRpc;
+let checkedUntil=0;
+
+// Check the finalized account for each admission and request. Caching a positive
+// result here would keep a removed operator's URL working.
+export async function isListed(payer,publicUrl,rpcFetch=fetch,rpc=RPC) {
+  if (rpc !== RPC && (rpc !== checkedRpc || Date.now() >= checkedUntil)) {
+    if (new URL(rpc).protocol !== 'https:' || await rpcCall(rpc,'getGenesisHash',[],rpcFetch) !== MAINNET)
+      throw Error('Expected Solana mainnet');
+    checkedRpc=rpc;
+    checkedUntil=Date.now()+3600000;
+  }
+  const address=recordAddress(payer);
+  const result=await rpcCall(rpc,'getAccountInfo',[address,{commitment:'finalized',encoding:'base64'}],rpcFetch);
+  if (!Number.isSafeInteger(result?.context?.slot) || !Object.hasOwn(result,'value')) throw Error('Incomplete registry response');
+  const account=result.value;
+  if (!account || !Number.isSafeInteger(account.lamports) || account.lamports <= 0) return false;
+  try {
+    const listing = readRecord(address, account, MAINNET);
+    return listing.operator === payer && listing.payment === payer && listing.url === publicUrl;
+  } catch {
+    return false;
+  }
+}

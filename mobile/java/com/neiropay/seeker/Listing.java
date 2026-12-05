@@ -62,12 +62,19 @@ final class Listing {
         Chain.checkMainnet(rpc);
         JSONObject id=Rpc.call("getPayerSigner",token,6000);
         require(payer.equals(id.optString("signer_address")),"Active operator changed");
-        JSONObject remote=(JSONObject)Chain.call(url,"getPayerSigner",new JSONObject());
-        require(canonical(id).equals(canonical(remote)),"Public URL serves a different operator");
         JSONObject cfg=Rpc.call("getConfig",token,6000),v=cfg.getJSONObject("validation_config");
         sponsoredLimit=v.getLong("max_allowed_lamports");livePolicy=v;
-        JSONObject pub=(JSONObject)Chain.call(url,"getConfig",new JSONObject());
-        require(canonical(v.getJSONObject("price")).equals(canonical(pub.getJSONObject("validation_config").getJSONObject("price"))),"Public price mismatch");
+        String managed=Relay.publicUrl("https://seeker.neiropay.com",address);
+        String legacy=Relay.managedOrigin(address)+"/";
+        if(!url.equals(managed) && !url.equals(legacy)){
+            String host=new java.net.URI(url).getHost();
+            require(!"seeker.neiropay.com".equalsIgnoreCase(host) &&
+                !(host!=null && host.startsWith("op-") && host.endsWith(".neiropay.com")),"Operator URL does not match your wallet");
+            JSONObject remote=(JSONObject)Chain.call(url,"getPayerSigner",new JSONObject());
+            require(canonical(id).equals(canonical(remote)),"Public URL serves a different operator");
+            JSONObject pub=(JSONObject)Chain.call(url,"getConfig",new JSONObject());
+            require(canonical(v.getJSONObject("price")).equals(canonical(pub.getJSONObject("validation_config").getJSONObject("price"))),"Public price mismatch");
+        }
         require(has(cfg.get("fee_payers"),payer) && has(v.get("disallowed_accounts"),record),"Active Kora must protect its own listing");
         Object paid=v.get("allowed_spl_paid_tokens");
         require(has(v.get("allowed_tokens"),Chain.NEIRO) && ("All".equals(paid)||has(paid,Chain.NEIRO)),"Policy must accept NEIRO");
@@ -90,13 +97,7 @@ final class Listing {
             byte[] wanted=bytes(terms);int n=(data[41]&255)|((data[42]&255)<<8);
             if(n==wanted.length && 43+n+64<=733 && Arrays.equals(bytes("NEIRO069"),Arrays.copyOfRange(data,33,41)) &&
                Arrays.equals(wanted,Arrays.copyOfRange(data,43,43+n))){
-                // Verify the record signature independently before labeling a listing current.
-                byte[] prefix=android.util.Base64.decode("MCowBQYDK2VwAyEA",Base64.DEFAULT);
-                byte[] spki=Arrays.copyOf(prefix,44);System.arraycopy(address,0,spki,12,32);
-                java.security.Signature verifier=java.security.Signature.getInstance("Ed25519");
-                verifier.initVerify(java.security.KeyFactory.getInstance("Ed25519").generatePublic(new java.security.spec.X509EncodedKeySpec(spki)));
-                verifier.update(proof());recordMatches=verifier.verify(Arrays.copyOfRange(data,43+n,107+n));
-                for(int i=107+n;recordMatches && i<data.length;i++)recordMatches=data[i]==0;
+                recordMatches=validSignature(data,n);
                 unchanged=recordMatches&&feeAccount.exists;
                 if(unchanged)return;
             }
@@ -122,13 +123,35 @@ final class Listing {
         byte[] wire=Base64.decode(Engine.setupWire(address,hash,bytes(terms),attestation,rent,!recordMatches,!feeAccount.exists),Base64.DEFAULT);
         require(wire.length>65 && wire.length<=1232 && wire[0]==1,"Unexpected listing transaction");return wire;
     }
+    private boolean validSignature(byte[] raw,int n)throws Exception{
+        if(n==0 || 107+n>raw.length)return false;
+        for(int i=107+n;i<raw.length;i++)if(raw[i]!=0)return false;
+        byte[] prefix=Base64.decode("MCowBQYDK2VwAyEA",Base64.DEFAULT);
+        byte[] spki=Arrays.copyOf(prefix,44);System.arraycopy(address,0,spki,12,32);
+        java.security.Signature verifier=java.security.Signature.getInstance("Ed25519");
+        verifier.initVerify(java.security.KeyFactory.getInstance("Ed25519").generatePublic(new java.security.spec.X509EncodedKeySpec(spki)));
+        verifier.update(bytes("NEIRO069-MSG1\0"));verifier.update(recordBytes);verifier.update(key(OperatorKey.MAINNET));
+        verifier.update(raw,43,n);
+        return verifier.verify(raw,43+n,64);
+    }
+    boolean hasPublishedUrl;
     long closePreview()throws Exception{
+        hasPublishedUrl=false;
         Chain.checkMainnet(rpc);
         JSONObject account=((JSONObject)rpc("getAccountInfo",new JSONArray().put(record).put(finalized().put("encoding","base64")))).optJSONObject("value");
         if(account==null)return 0;
         require(PROGRAM.equals(account.getString("owner"))&&!account.getBoolean("executable"),"Unexpected listing owner");
         byte[] raw=Base64.decode(account.getJSONArray("data").getString(0),Base64.DEFAULT);
         require(raw.length==733&&raw[0]==1&&Arrays.equals(address,Arrays.copyOfRange(raw,1,33)),"Unexpected listing authority");
+        int n=(raw[41]&255)|((raw[42]&255)<<8);
+        try{
+            if(Arrays.equals(bytes("NEIRO069"),Arrays.copyOfRange(raw,33,41)) && validSignature(raw,n)){
+                JSONObject body=new JSONObject(new String(raw,43,n,StandardCharsets.UTF_8));
+                hasPublishedUrl=(body.optInt("v")==6 || body.optInt("v")==5) && url.equals(body.optString("url"))
+                    && payer.equals(body.optString("operator")) && payer.equals(body.optString("payment"))
+                    && OperatorKey.MAINNET.equals(body.optString("genesis")) && Chain.NEIRO.equals(body.optString("mint"));
+            }
+        }catch(JSONException|java.security.GeneralSecurityException ignored){}
         return account.getLong("lamports");
     }
     String closeRecord(long approvedRent,long approvedAtaRent)throws Exception{

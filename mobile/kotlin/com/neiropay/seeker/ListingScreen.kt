@@ -128,7 +128,7 @@ private val scheme = lightColorScheme(
         }
     }
     if (details) AlertDialog(onDismissRequest = { details = false }, title = { Text("Public listing") },
-        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Operator URL", fontWeight = FontWeight.SemiBold); Text(url); Text("Operator wallet", fontWeight = FontWeight.SemiBold); Text(payer) } },
+        text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) { Text("Operator URL", fontWeight = FontWeight.SemiBold); Text(if (leaving) url else "Activates when Solana finalizes your listing."); Text("Operator wallet", fontWeight = FontWeight.SemiBold); Text(payer) } },
         confirmButton = { TextButton(onClick = { details = false }) { Text("Done") } })
 }
 

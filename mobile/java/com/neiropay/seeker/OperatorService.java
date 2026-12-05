@@ -39,21 +39,34 @@ public class OperatorService extends Service {
             try{stream.write(value.getBytes(StandardCharsets.UTF_8));f.finishWrite(stream);}catch(Exception e){f.failWrite(stream);}
         }catch(Exception ignored){}
     }
+    private boolean managedRelay(){
+        return relayOrigin.equals("https://seeker.neiropay.com") || relayOrigin.equals(Relay.managedOrigin(operatorKey.address));
+    }
+    private synchronized void updateRelay(boolean listed){
+        if(stopping || tls==null || relayOrigin.isEmpty())return;
+        if(!listed && managedRelay()){
+            if(relay!=null){relay.close();relay=null;}
+            relayStatus("Awaiting listing");
+        }else if(relay==null){
+            relayStatus("Connecting");
+            relay=new Relay(this,relayOrigin,operatorKey,peerToken,listed,this::relayStatus);
+        }else relay.setPayments(listed);
+    }
     private void syncMembership(){
         try{
-            Relay current=relay;if(stopping||current==null)return;
-            if(!"Connected".equals(connectedState)){writeMembership("Connecting your URL…");return;}
+            if(stopping||tls==null||relayOrigin.isEmpty())return;
+            if(!managedRelay() && !"Connected".equals(connectedState)){writeMembership("Connecting your URL…");return;}
             String key=MainActivity.base58(operatorKey.address),url=Relay.publicUrl(relayOrigin,operatorKey.address);
             Listing entry=new Listing(this,sessionRpc,url,peerToken,key);
             entry.prepare();
-            if(stopping||relay!=current)return;
-            current.setPayments(entry.unchanged);
+            if(stopping||!url.equals(Relay.publicUrl(relayOrigin,operatorKey.address)))return;
+            updateRelay(entry.unchanged);
             if(entry.unchanged){writeMembership("Listed on mainnet");return;}
             long balance=((org.json.JSONObject)Chain.call(sessionRpc,"getBalance",new org.json.JSONArray().put(key))).getLong("value");
             long cost=entry.setupCost();
             long reserve=((Number)Chain.call(sessionRpc,"getMinimumBalanceForRentExemption",new org.json.JSONArray().put(0))).longValue();
             writeMembership(balance<cost+reserve?"Fund SOL · "+entry.fundingTerms():entry.recordMatches?"Set up NEIRO fee account":"Ready to list · approve setup");
-        }catch(Exception e){Relay current=relay;if(current!=null)current.setPayments(false);writeMembership("Checking mainnet listing…");}
+        }catch(Exception e){updateRelay(false);writeMembership("Checking mainnet listing…");}
     }
 
     private boolean publicPayments;
@@ -67,13 +80,13 @@ public class OperatorService extends Service {
     private static class JSONObjectHolder { final org.json.JSONObject value=new org.json.JSONObject(); }
     @SuppressWarnings("unused")
     private synchronized void peerPort(int port)throws Exception{
-        if(port==0){if(relay!=null)relay.close();if(tls!=null)tls.close();return;}
+        if(port==0){if(relay!=null){relay.close();relay=null;}if(tls!=null){tls.close();tls=null;}return;}
         if(stopping)throw new IOException("Operator stopped");
         tls=new PeerTls(port);
         node.value.put("pem",tls.pem);
         Files.write(new File(getFilesDir(),"operator-info.json").toPath(),node.value.toString().getBytes(StandardCharsets.UTF_8));
-        relayStatus(relayOrigin.isEmpty()?"Disabled":"Connecting");
-        if(!relayOrigin.isEmpty())relay=new Relay(this,relayOrigin,operatorKey,peerToken,false,this::relayStatus);
+        relayStatus(relayOrigin.isEmpty()?"Disabled":"Awaiting listing");
+        updateRelay(false);
         membership.scheduleWithFixedDelay(this::syncMembership,2,20,java.util.concurrent.TimeUnit.SECONDS);
         writeMembership("Checking mainnet listing…");
         state("Running");
@@ -106,10 +119,10 @@ public class OperatorService extends Service {
                 org.json.JSONObject settings=SettingsVault.open(new String(new AtomicFile(sessionFile(this)).readFully(),StandardCharsets.UTF_8));
                 synchronized(this){
                     settings.put("relay","NeiroPay");saveSession(settings);
-                    relayOrigin="https://seeker.neiropay.com";if(relay!=null)relay.close();
+                    relayOrigin="https://seeker.neiropay.com";if(relay!=null){relay.close();relay=null;}
                     node.value.put("url",Relay.publicUrl(relayOrigin,operatorKey.address));
                     Files.write(new File(getFilesDir(),"operator-info.json").toPath(),node.value.toString().getBytes(StandardCharsets.UTF_8));
-                    relayStatus("Connecting");relay=new Relay(this,relayOrigin,operatorKey,peerToken,false,this::relayStatus);
+                    relayStatus("Awaiting listing");membership.execute(this::syncMembership);
                 }
             }catch(Exception e){relayStatus("Unable to connect");}
             return START_STICKY;

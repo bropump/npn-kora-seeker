@@ -1,4 +1,5 @@
 import {DurableObject} from "cloudflare:workers";
+import {isListed} from './membership.mjs';
 const enc=new TextEncoder(), base58="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const methods=new Set(["signTransaction","signAndSendTransaction","getVersion","getConfig","getPayerSigner","getBlockhash","getSupportedTokens","estimateTransactionFee","liveness"]);
 const response=(body,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store","access-control-allow-origin":"*"}});
@@ -28,8 +29,14 @@ export default {async fetch(req,env){
   const url=new URL(req.url), who=target(url);
   if(!who || url.protocol!=="https:" || (url.hostname!==managed && !env.OPERATORS.split(",").includes(who.payer)))return response({error:"Unknown operator"},404);
   if(url.hostname!==managed && url.pathname!=="/" && url.pathname!=="/connect")return response({error:"Unknown route"},404);
-  if(req.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":"*","access-control-allow-methods":"POST, OPTIONS","access-control-allow-headers":"content-type"}});
+  const socket = connectPath(url) && req.method==="GET" && req.headers.get("Upgrade")?.toLowerCase()==="websocket";
+  if(!socket && (connectPath(url) || !["POST","OPTIONS"].includes(req.method)))return response({error:"Unknown route"},404);
   if(!(await env.LIMIT.limit({key:req.headers.get("CF-Connecting-IP")||"unknown"})).success)return response({error:"Rate limited"},429);
+  const publicUrl=url.hostname===managed?"https://"+managed+"/"+who.payer:"https://"+url.hostname+"/";
+  try{
+    if(!await isListed(who.payer,publicUrl,fetch,env.REGISTRY_MAINNET_RPC))return response({error:"No active mainnet listing"},404);
+  }catch(error){console.warn("Membership check failed",error.name);return response({error:"Unable to verify mainnet listing"},503);}
+  if(req.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":"*","access-control-allow-methods":"POST, OPTIONS","access-control-allow-headers":"content-type"}});
   return env.RELAY.get(env.RELAY.idFromName(who.payer)).fetch(req);
 }};
 export class OperatorRelay extends DurableObject{
@@ -43,6 +50,8 @@ export class OperatorRelay extends DurableObject{
       const pair=new WebSocketPair(),ws=pair[1];this.ctx.acceptWebSocket(ws);
       const nonce=btoa(String.fromCharCode(...crypto.getRandomValues(new Uint8Array(32)))).replaceAll("+","-").replaceAll("/","_").replace(/=+$/,"");
       ws.serializeAttachment({payer:identity.payer,origin:u.origin,path:u.pathname,nonce,ready:false,until:now+8000});
+      const nextAlarm=await this.ctx.storage.getAlarm();
+      if(nextAlarm===null || nextAlarm>now+8500)await this.ctx.storage.setAlarm(now+8500);
       ws.send(JSON.stringify({type:"challenge",nonce}));
       return new Response(null,{status:101,webSocket:pair[0]});
     }
@@ -54,7 +63,12 @@ export class OperatorRelay extends DurableObject{
     let body;try{body=JSON.parse(text+dec.decode());}catch{return response({error:"Invalid JSON"},400);}
     if(!body || body.jsonrpc!=="2.0"||!methods.has(body.method)||!(Number.isSafeInteger(body.id)||typeof body.id==="string"))
       return response({jsonrpc:"2.0",id:body?.id??null,error:{code:-32601,message:"Unsupported Kora method"}});
-    const ws=this.ctx.getWebSockets().find(w=>w.readyState===1 && w.deserializeAttachment()?.ready);
+    const publicUrl=u.hostname===managed?"https://"+managed+"/"+identity.payer:"https://"+u.hostname+"/";
+    const ws=this.ctx.getWebSockets().find(w=>{
+      const d=w.deserializeAttachment();
+      if(d?.ready && !d.publicUrl){w.close(1012,"Refresh membership");return false;}
+      return w.readyState===1 && d?.ready && d.publicUrl===publicUrl;
+    });
     if(!ws)return response({error:"Operator offline"},503);
     if((body.method==="signTransaction"||body.method==="signAndSendTransaction") && !ws.deserializeAttachment().payments)
       return response({jsonrpc:"2.0",id:body.id,error:{code:-32601,message:"Public sponsorship is disabled on this operator"}});
@@ -77,12 +91,31 @@ export class OperatorRelay extends DurableObject{
         const proof=enc.encode("\0NeiroPayRelay/1\n"+d.origin+"\n"+d.payer+"\n"+d.nonce);proof[0]=255;
         const valid=await crypto.subtle.verify("Ed25519",key,Uint8Array.from(atob(m.signature),c=>c.charCodeAt(0)),proof);
         if(!valid)throw Error();
+        const publicUrl=d.origin==="https://"+managed?d.origin+"/"+d.payer:d.origin+"/";
+        if(!await isListed(d.payer,publicUrl,fetch,this.env.REGISTRY_MAINNET_RPC))throw Error();
         for(const other of this.ctx.getWebSockets())if(other!==ws&&other.deserializeAttachment().ready){other.serializeAttachment({ready:false,until:0});other.close(1000,"Reconnected");}
-        ws.serializeAttachment({ready:true,payments:m.payments===true});ws.send(JSON.stringify({type:"ready"}));return;
+        ws.serializeAttachment({ready:true,payments:m.payments===true,payer:d.payer,publicUrl});
+        ws.send(JSON.stringify({type:"ready"}));return;
       }
-      if(m.type!=="reply")throw Error();
+      if(!d.publicUrl || m.type!=="reply")throw Error();
       const pending=this.pending.get(m.ticket);if(pending?.ws===ws)pending.done(m.body);
     }catch{ws.close(1008,"Message rejected");}
+  }
+  async alarm(){
+    for(const ws of this.ctx.getWebSockets()){
+      const d=ws.deserializeAttachment();
+      if(!d?.ready){if(Date.now()>d?.until)ws.close(1008,"Expired");continue;}
+      let valid=false;
+      try{valid=!!d.publicUrl && await isListed(d.payer,d.publicUrl,fetch,this.env.REGISTRY_MAINNET_RPC);}catch{}
+      if(!valid){ws.serializeAttachment({ready:false,until:0});ws.close(1008,"Listing unavailable");}
+    }
+    let next=Infinity;
+    for(const ws of this.ctx.getWebSockets()){
+      if(ws.readyState!==1)continue;
+      const d=ws.deserializeAttachment();
+      next=Math.min(next,d?.ready?Date.now()+60000:d.until+1);
+    }
+    if(Number.isFinite(next))await this.ctx.storage.setAlarm(next);
   }
   webSocketClose(ws){for(const p of this.pending.values())if(p.ws===ws)p.done(null);}
   webSocketError(ws){this.webSocketClose(ws);}

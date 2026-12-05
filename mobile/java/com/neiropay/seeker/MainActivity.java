@@ -25,13 +25,14 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private LinearLayout col;
     private OperatorLayout layout;
     private TextView relayInfo,activePayment,operatingBalance;
-    private Button setupButton,leaveButton,receiptButton;
+    private Button copyUrlButton,setupButton,leaveButton,receiptButton;
     private TextView solMetric,earnedMetric,custody;
     private final Button[] withdrawButtons=new Button[2],fundButtons=new Button[2];
     private boolean readingBalance;
+    private String publishedUrl="";
     private long nextBalance;
     
-    private void refreshSoon(){nextBalance=0;}
+    private void refreshSoon(){nextBalance=0;publishedUrl="";}
     private String shortAddress(String a){return a.length()<12?a:a.substring(0,5)+"…"+a.substring(a.length()-5);}
     private boolean autoSetup;
     private boolean wasRunning;
@@ -66,7 +67,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         col=layout.card(0,true);
         layout.label(col,"Operator",14,0xffc7e4c9,true);
         status=layout.label(col,"Stopped",29,OperatorLayout.WHITE,true);
-        details=layout.label(col,"Start to create your operator wallet and URL.",15,0xffe6f4e3,false);
+        details=layout.label(col,"Start to create your operator wallet.",15,0xffe6f4e3,false);
         start=layout.action(col,"Start",true,()->{autoSetup=true;startNode();});
         setupButton=layout.action(col,"Fund SOL",true,()->openMoney(true));setupButton.setVisibility(View.GONE);
         stop=layout.action(col,"Stop operator",false,()->startService(new Intent(this,OperatorService.class).setAction(OperatorService.STOP)));
@@ -77,9 +78,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         layout.label(col,"NEIRO earned",14,OperatorLayout.SUB,true);earnedMetric=line("—",28,true);
         layout.label(col,"Finalized sponsorship payments tracked on this phone.",13,OperatorLayout.SUB,false);
         group(0,"Network listing");
-        relayInfo=line("Available after Start",14,false);relayInfo.setTextIsSelectable(true);
+        relayInfo=line("Available after your mainnet listing is finalized",14,false);relayInfo.setTextIsSelectable(true);
         LinearLayout listingActions=layout.actionRow(col);
-        layout.rowButton(listingActions,"Copy URL",false,1,()->copy("Operator URL",operatorInfo().optString("url")));
+        copyUrlButton=layout.rowButton(listingActions,"Copy URL",false,1,()->copy("Operator URL",operatorInfo().optString("url")));
+        copyUrlButton.setVisibility(View.GONE);
         receiptButton=layout.rowButton(listingActions,"View listing receipt",false,1.4f,()->startActivity(new Intent(this,ListingActivity.class).putExtra("receipt",true)));
         receiptButton.setVisibility(View.GONE);
         leaveButton=layout.leaveAction(col,()->openListing(true));leaveButton.setVisibility(View.GONE);
@@ -242,7 +244,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         if(pub.isEmpty()||readingBalance)return;
         readingBalance=true;nextBalance=android.os.SystemClock.elapsedRealtime()+20000;
         io.execute(()->{
-            String sol="Unavailable",held="NEIRO unavailable",earned="Unavailable";Boolean listed=null;
+            String sol="Unavailable",held="NEIRO unavailable",earned="Unavailable";Boolean listed=null;String verifiedUrl="";
             try{
                 Chain.checkMainnet(endpoint);
                 long lamports=((JSONObject)Chain.call(endpoint,"getBalance",new JSONArray().put(pub).put(new JSONObject().put("commitment","confirmed")))).getLong("value");
@@ -252,13 +254,14 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 for(int n=0;n<accounts.length();n++)tokens=tokens.add(new BigInteger(accounts.getJSONObject(n).getJSONObject("account").getJSONObject("data").getJSONObject("parsed").getJSONObject("info").getJSONObject("tokenAmount").getString("amount")));
                 held=new BigDecimal(tokens,6).stripTrailingZeros().toPlainString()+" NEIRO";
             }catch(Exception ignored){}
-            try{Listing entry=new Listing(this,endpoint,info.optString("url"),credential,pub);listed=entry.closePreview()>0;}catch(Exception ignored){}
+            try{Listing entry=new Listing(this,endpoint,info.optString("url"),credential,pub);listed=entry.closePreview()>0;if(entry.hasPublishedUrl)verifiedUrl=entry.url;}catch(Exception ignored){}
             try{Earnings tracker=Earnings.get(this);tracker.sync(endpoint,pub);earned=tracker.display(pub)+" NEIRO";}catch(Exception ignored){}
             final String solText=sol,heldText=held,earnedText=earned;
-            final Boolean canLeave=listed;
+            final Boolean canLeave=listed;final String chainUrl=verifiedUrl;
             ui.post(()->{readingBalance=false;if(isDestroyed()||!pub.equals(operatorInfo().optString("payer")))return;
                 display(solMetric,solText);display(earnedMetric,earnedText);display(operatingBalance,solText+"   ·   "+heldText);
                 display(custody,shortAddress(pub)+"  ·  Android Keystore\n"+info.optString("storage")+". This phone signs Kora payments.");
+                publishedUrl=chainUrl;
                 if(canLeave!=null)leaveButton.setVisibility(canLeave?View.VISIBLE:View.GONE);
                 if(announce)note("Balances refreshed.");
             });
@@ -364,17 +367,19 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     boolean joined=last.startsWith("Listing transaction finalized") && ready && System.currentTimeMillis()-receipts.getLong("finalizedAt",0)<30000;
                     receiptButton.setVisibility(pending||!last.isEmpty()?View.VISIBLE:View.GONE);
                     receiptButton.setText(pending?"View pending listing":"View listing receipt");
-                    display(status,!ok?(waiting?"Starting…":f.startsWith("Startup failed")?"Unable to start":"Stopped"):!connected?"Connecting…":listed?"Running":pending?"Listing submitted":joined?"Listing finalized":needsSol?"Needs SOL":repair?"NEIRO account needed":ready?"Ready for setup":"Checking setup…");
-                    String hint=!ok?(waiting?"Connecting to mainnet.":f.startsWith("Startup failed")?f:"Start to bring your operator online."):!connected?"Reconnecting your operator URL.":listed?"Online and accepting eligible payments.":pending?"Check your transaction receipt for confirmation.":joined?"Checking the public operator before accepting payments.":needsSol?member.replace("Fund SOL · ","") :repair?"Create the account that receives your NEIRO fees.":ready?"Review the rent refund and network fee before joining.":"Verifying your listing on mainnet.";
+                    display(status,!ok?(waiting?"Starting…":f.startsWith("Startup failed")?"Unable to start":"Stopped"):listed?(connected?"Running":"Connecting…"):pending?"Listing submitted":joined?"Listing finalized":needsSol?"Needs SOL":repair?"NEIRO account needed":ready?"Ready for setup":"Checking setup…");
+                    String hint=!ok?(waiting?"Connecting to mainnet.":f.startsWith("Startup failed")?f:"Start to bring your operator online."):listed?(connected?"Online and accepting eligible payments.":"Connecting your listed operator URL."):pending?"Check your transaction receipt for confirmation.":joined?"Checking the public operator before accepting payments.":needsSol?member.replace("Fund SOL · ","") :repair?"Create the account that receives your NEIRO fees.":ready?"Review the rent refund and network fee before joining.":"Verifying your listing on mainnet.";
                     display(details,hint);
-                    display(relayInfo,url.isEmpty()?"Available after Start":url);
+                    boolean showUrl=!url.isEmpty() && ((ok && listed) || url.equals(publishedUrl));
+                    display(relayInfo,showUrl?url:"Available after your mainnet listing is finalized");
+                    copyUrlButton.setVisibility(showUrl?View.VISIBLE:View.GONE);
                     display(identity,info.has("payer")?info.optString("payer")+"\n"+info.optString("storage"):"Start to create your operator wallet.");
                     walletAvailability(!info.optString("payer").isEmpty());
                     if(info.has("payer")&&android.os.SystemClock.elapsedRealtime()>=nextBalance)readBalance(false);
                     setupButton.setText(needsSol?"Fund SOL":repair?"Set up NEIRO account":"Finish setup");
                     setupButton.setOnClickListener(view->{if(needsSol)openMoney(true);else openListing(false);});
-                    setupButton.setVisibility(connected&&!pending&&!joined&&(needsSol||ready)?View.VISIBLE:View.GONE);
-                    if(resumed && connected && ready && !pending && !joined && autoSetup && !isFinishing()){
+                    setupButton.setVisibility(ok&&!pending&&!joined&&(needsSol||ready)?View.VISIBLE:View.GONE);
+                    if(resumed && ok && ready && !pending && !joined && autoSetup && !isFinishing()){
                         autoSetup=false;ui.post(()->{if(resumed)openListing(false);});
                     }
                     wasRunning=ok;
