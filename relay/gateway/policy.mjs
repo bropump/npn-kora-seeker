@@ -58,3 +58,13 @@ export function allowed(body,payer,listed){
   if(body.method==='getTokenAccountsByOwner')return (listed||p[0]===payer)&&p[1]?.mint===MINT;
   return true;
 }
+
+// JSON.stringify rounds Solana u64 values above 2^53. Preserve successful wire bytes.
+export function providerReply({text,decoded},id){
+  const headers={'Cache-Control':'no-store','Content-Type':'application/json'};
+  if(decoded?.id!==id || decoded.jsonrpc!=='2.0')return Response.json({error:'Invalid upstream response'},{status:503,headers});
+  if(decoded.error)return Response.json({jsonrpc:'2.0',id,error:{code:Number(decoded.error.code)||-32000,message:'Solana RPC rejected this request'}},{headers});
+  if(!Object.hasOwn(decoded,'result')||Object.keys(decoded).some(k=>!['result','id','jsonrpc'].includes(k)))
+    return Response.json({error:'Invalid upstream response'},{status:503,headers});
+  return new Response(text,{headers});
+}

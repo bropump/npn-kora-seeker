@@ -56,7 +56,6 @@ final class OperatorLayout {
     GradientDrawable shape(int color,int radius,int border){GradientDrawable s=new GradientDrawable();s.setColor(color);s.setCornerRadius(d(radius));if(border!=0)s.setStroke(d(1),border);return s;}
     TextView text(String t,int size,int color,boolean bold){TextView v=new TextView(a);v.setText(t);v.setTextSize(size);v.setTextColor(color);v.setTypeface(Typeface.create(bold?"sans-serif-medium":"sans-serif",Typeface.NORMAL));v.setIncludeFontPadding(false);return v;}
     TextView label(LinearLayout parent,String t,int size,int color,boolean bold){TextView v=text(t,size,color,bold);v.setPadding(0,d(5),0,d(5));parent.addView(v);return v;}
-    void title(int page,String name){TextView h=label(pages[page],name,32,INK,true);h.setPadding(0,0,0,d(12));}
     LinearLayout card(int page,boolean dark){LinearLayout c=stack();c.setTag(dark);c.setPadding(d(16),d(13),d(16),d(14));c.setBackground(shape(dark?PINE:WHITE,20,dark?0:BORDER));
         LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(-1,-2);lp.bottomMargin=d(12);pages[page].addView(c,lp);return c;}
     LinearLayout actionRow(LinearLayout parent){

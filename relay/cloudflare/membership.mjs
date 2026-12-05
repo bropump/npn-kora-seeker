@@ -1,7 +1,6 @@
 import {readRecord, recordAddress} from './record.mjs';
 
 const MAINNET = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
-const RPC = 'https://solana-rpc.publicnode.com';
 
 async function rpcCall(rpc,method,params,rpcFetch) {
   const response = await rpcFetch(rpc, {
@@ -26,9 +25,13 @@ let checkedUntil=0;
 
 // Check the finalized account for each admission and request. Caching a positive
 // result here would keep a removed operator's URL working.
-export async function isListed(payer,publicUrl,rpcFetch=fetch,rpc=RPC) {
-  if (rpc !== RPC && (rpc !== checkedRpc || Date.now() >= checkedUntil)) {
-    if (new URL(rpc).protocol !== 'https:' || await rpcCall(rpc,'getGenesisHash',[],rpcFetch) !== MAINNET)
+export async function isListed(payer,publicUrl,rpcFetch,rpc) {
+  if(!rpc)throw Error('Triton registry endpoint required');
+  const endpoint=new URL(rpc);
+  if(endpoint.protocol!=='https:' || !['.rpcpool.com','.triton.one'].some(s=>endpoint.hostname.endsWith(s)))
+    throw Error('Triton registry endpoint required');
+  if (rpc !== checkedRpc || Date.now() >= checkedUntil) {
+    if (await rpcCall(rpc,'getGenesisHash',[],rpcFetch) !== MAINNET)
       throw Error('Expected Solana mainnet');
     checkedRpc=rpc;
     checkedUntil=Date.now()+3600000;

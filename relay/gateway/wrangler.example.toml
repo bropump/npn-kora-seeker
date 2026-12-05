@@ -21,3 +21,8 @@ simple = { limit = 30, period = 60 }
 name = "TRAFFIC"
 namespace_id = "3"
 simple = { limit = 600, period = 60 }
+
+[[ratelimits]]
+name = "REGISTRY_LIMIT"
+namespace_id = "4"
+simple = { limit = 180, period = 60 }

@@ -1,5 +1,4 @@
 import {DurableObject} from "cloudflare:workers";
-import {isListed} from './membership.mjs';
 const registryInterval=60000, registryRetry=30000, maxUnverifiedIdle=300000;
 const enc=new TextEncoder(), base58="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const methods=new Set(["signTransaction","signAndSendTransaction","getVersion","getConfig","getPayerSigner","getBlockhash","getSupportedTokens","estimateTransactionFee","liveness"]);
@@ -26,6 +25,9 @@ function target(url){
   return {payer:match[1],key};
 }
 function connectPath(url){return url.hostname===managed?url.pathname.startsWith("/connect/"):url.pathname==="/connect";}
+async function activeListing(env,payer,url){
+  return (await env.REGISTRY.listed(payer,url))===true;
+}
 export default {async fetch(req,env){
   const url=new URL(req.url), who=target(url);
   if(!who || url.protocol!=="https:" || (url.hostname!==managed && !env.OPERATORS.split(",").includes(who.payer)))return response({error:"Unknown operator"},404);
@@ -35,7 +37,7 @@ export default {async fetch(req,env){
   if(!(await env.LIMIT.limit({key:req.headers.get("CF-Connecting-IP")||"unknown"})).success)return response({error:"Rate limited"},429);
   const publicUrl=url.hostname===managed?"https://"+managed+"/"+who.payer:"https://"+url.hostname+"/";
   try{
-    if(!await isListed(who.payer,publicUrl,fetch,env.REGISTRY_MAINNET_RPC))return response({error:"No active mainnet listing"},404);
+    if(!await activeListing(env,who.payer,publicUrl))return response({error:"No active mainnet listing"},404);
   }catch(error){console.warn("Membership check failed",error.name);return response({error:"Unable to verify mainnet listing"},503);}
   if(req.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":"*","access-control-allow-methods":"POST, OPTIONS","access-control-allow-headers":"content-type"}});
   return env.RELAY.get(env.RELAY.idFromName(who.payer)).fetch(req);
@@ -116,7 +118,7 @@ export class OperatorRelay extends DurableObject{
       if(!d?.ready){if(Date.now()>d?.until)ws.close(1008,"Expired");continue;}
       if(ws.readyState!==1 || d.nextCheck>Date.now())continue;
       try{
-        if(d.publicUrl && await isListed(d.payer,d.publicUrl,fetch,this.env.REGISTRY_MAINNET_RPC)){
+        if(d.publicUrl && await activeListing(this.env,d.payer,d.publicUrl)){
           ws.serializeAttachment({...d,verifiedAt:Date.now(),nextCheck:Date.now()+registryInterval});
           continue;
         }

@@ -17,3 +17,8 @@ new_sqlite_classes = ["OperatorRelay"]
 name = "LIMIT"
 namespace_id = "1"
 simple = { limit = 60, period = 60 }
+
+[[services]]
+binding = "REGISTRY"
+service = "npn-device-rpc-example"
+entrypoint = "ListingRegistry"

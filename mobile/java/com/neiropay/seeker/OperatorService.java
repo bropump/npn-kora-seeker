@@ -60,6 +60,7 @@ public class OperatorService extends Service {
             Listing entry=new Listing(this,sessionRpc,url,peerToken,key);
             entry.prepare();
             if(stopping||!url.equals(Relay.publicUrl(relayOrigin,operatorKey.address)))return;
+            if(entry.unchanged && managedRelay() && !ManagedRpc.URL.equals(sessionRpc))ManagedRpc.ensureRelayEnrollment();
             updateRelay(entry.unchanged);
             if(entry.unchanged){writeMembership("Listed on mainnet");return;}
             long balance=((org.json.JSONObject)Chain.call(sessionRpc,"getBalance",new org.json.JSONArray().put(key))).getLong("value");

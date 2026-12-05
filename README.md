@@ -30,13 +30,13 @@ The relay source is in `relay/cloudflare`. Its example Wrangler configuration ha
 
 The managed relay checks the operator’s signed, finalized mainnet listing before opening a phone connection and before forwarding each public request. A missing listing returns 404. A registry outage returns 503. Active sockets are periodically rechecked. A temporary registry error leaves an authenticated connection idle for up to five minutes since its last successful check. Public requests still require a fresh registry check. Confirmed removal closes the socket on recheck. The shared hostname persists when an operator leaves. Its operator path stops serving requests once the RPC sees the finalized removal.
 
-Registry reads use PublicNode’s Solana mainnet RPC by default. For dedicated capacity, use the Worker secret `REGISTRY_MAINNET_RPC` to configure a trusted HTTPS mainnet provider. The relay checks its genesis hash. The Android app uses its own RPC setting. Run `node --test relay/cloudflare/membership.test.mjs` with Node 24 to test relay admission and removal.
+Run `node --test relay/cloudflare/membership.test.mjs` with Node 24 to test relay admission and removal.
 
 ### Managed RPC
 
-The Android and native Kora clients send signed requests to the NPN gateway. The gateway checks Android hardware attestation, verified boot, the Seeker model, the Android package and the release signing certificate. A separate device key signs each timestamped request with a single-use nonce. Google’s published trust roots and revocation list are refreshed hourly. Enrollments expire after one day. The gateway limits RPC methods, request sizes and request rates. Custom HTTPS RPC settings remain available.
+The Android and native Kora clients send signed requests to the NPN gateway. The gateway checks Android hardware attestation, verified boot, the Seeker model, the Android package and the release signing certificate. A separate device key signs each timestamped request with a single-use nonce. Google’s published trust roots and revocation list are refreshed hourly. Enrollments expire after one day. The gateway limits RPC methods, request sizes and request rates. An operator can enter a custom HTTPS mainnet RPC in Settings. The phone then sends its chain requests to that provider. Device verification for the NPN relay is independent of this choice.
 
-The gateway is in `relay/gateway`. Install its pinned dependencies with `npm ci`, then run `npm test`. For a deployment, configure the hostname, the expected Android release certificate digest and the Worker secret `TRITON_MAINNET_RPC`. Only the Worker needs the upstream credential. The public Kora relay uses a separate registry lookup.
+The gateway is in `relay/gateway`. Install its pinned dependencies with `npm ci`, then run `npm test`. For a deployment, configure the hostname, the expected Android release certificate digest and the Worker secret `TRITON_MAINNET_RPC`. Only the Worker needs the upstream credential. The relay calls the gateway through a private Cloudflare service binding. Only an enrolled device’s signed, finalized listing is checked through Triton. Missing configuration or an upstream outage fails closed.
 
 ### Wallet and listing changes
 

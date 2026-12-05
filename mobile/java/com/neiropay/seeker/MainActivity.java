@@ -67,7 +67,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         }
         secret=saved.optString("peer","");advanced=saved.optString("advanced","");
         layout=new OperatorLayout(this);
-        layout.title(0,"Overview");layout.title(1,"Wallet");layout.title(2,"Settings");
         col=layout.card(0,true);
         layout.label(col,"Operator",14,0xffc7e4c9,true);
         status=layout.label(col,"Stopped",29,OperatorLayout.WHITE,true);

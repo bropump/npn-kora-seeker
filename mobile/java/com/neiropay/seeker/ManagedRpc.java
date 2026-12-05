@@ -29,7 +29,7 @@ public final class ManagedRpc extends Application {
     private static AtomicFile state(){return new AtomicFile(new File(dir,"rpc-device-key"));}
     private static String current(){try{return new String(state().readFully(),StandardCharsets.UTF_8);}catch(IOException e){return "";}}
     private static final class EnrollmentExpired extends IOException {}
-    private static JSONObject post(String path,byte[] body,String alias)throws Exception{
+    private static String post(String path,byte[] body,String alias)throws Exception{
         HttpURLConnection c=(HttpURLConnection)new java.net.URL(URL+path).openConnection();
         c.setInstanceFollowRedirects(false);c.setConnectTimeout(8000);c.setReadTimeout(25000);
         c.setRequestMethod("POST");c.setDoOutput(true);c.setRequestProperty("Content-Type","application/json");
@@ -49,7 +49,7 @@ public final class ManagedRpc extends Application {
             try(InputStream in=c.getInputStream()){
                 byte[] result=in.readNBytes(2_000_001);
                 if(result.length>2_000_000)throw new IOException("RPC response too large");
-                return new JSONObject(new String(result,StandardCharsets.UTF_8));
+                return new String(result,StandardCharsets.UTF_8);
             }
         }finally{c.disconnect();}
     }
@@ -58,7 +58,7 @@ public final class ManagedRpc extends Application {
             OperatorKey operator=new OperatorKey(OperatorKey.MAINNET);
             payer=MainActivity.base58(operator.address);
             String old=current();if(!old.isEmpty()&&!old.equals(previous))return old;
-            String challenge=post("/challenge",utf("{}"),"").getString("challenge");
+            String challenge=new JSONObject(post("/challenge",utf("{}"),"")).getString("challenge");
             byte[] nonce=Base64.decode(challenge,Base64.DEFAULT);if(nonce.length!=32)throw new IOException("Invalid gateway challenge");
             String alias="npn.rpc."+UUID.randomUUID();KeyStore k=store();boolean saved=false;
             try{
@@ -72,7 +72,7 @@ public final class ManagedRpc extends Application {
                 byte[] proof=new byte[msg.length+1];proof[0]=(byte)255;System.arraycopy(msg,0,proof,1,msg.length);
                 JSONObject request=new JSONObject().put("chain",chain).put("challenge",challenge)
                     .put("proof",signature(k,alias,msg)).put("operator",b64(operator.sign(proof)));
-                if(!post("/enroll",utf(request.toString()),"").getBoolean("enrolled"))throw new IOException("Device verification failed");
+                if(!new JSONObject(post("/enroll",utf(request.toString()),"")).getBoolean("enrolled"))throw new IOException("Device verification failed");
                 AtomicFile file=state();FileOutputStream stream=file.startWrite();
                 try{stream.write(utf(alias));file.finishWrite(stream);}catch(Exception e){file.failWrite(stream);throw e;}
                 saved=true;if(old.startsWith("npn.rpc."))k.deleteEntry(old);return alias;
@@ -80,9 +80,18 @@ public final class ManagedRpc extends Application {
         }
     }
     static String send(String json)throws Exception{
+        return signedPost("/",utf(json));
+    }
+    private static volatile long nextEnrollmentCheck;
+    static void ensureRelayEnrollment()throws Exception{
+        long now=android.os.SystemClock.elapsedRealtime();
+        if(now<nextEnrollmentCheck)return;
+        if(!new JSONObject(signedPost("/status",utf("{}"))).getBoolean("enrolled"))throw new IOException("Device verification failed");
+        nextEnrollmentCheck=now+60000;
+    }
+    private static String signedPost(String path,byte[] body)throws Exception{
         String alias=current();if(alias.isEmpty()||payer==null)alias=enroll("");
-        byte[] body=utf(json);
-        try{return post("/",body,alias).toString();}
-        catch(EnrollmentExpired e){return post("/",body,enroll(alias)).toString();}
+        try{return post(path,body,alias);}
+        catch(EnrollmentExpired e){return post(path,body,enroll(alias));}
     }
 }

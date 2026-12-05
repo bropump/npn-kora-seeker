@@ -1,13 +1,14 @@
-import {DurableObject} from 'cloudflare:workers';
+import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {Buffer} from 'node:buffer';
 import {verify,createPublicKey} from 'node:crypto';
 import {attest,trustData} from './attest.mjs';
-import {allowed,normalizeRequest} from './policy.mjs';
+import {allowed,normalizeRequest,providerReply} from './policy.mjs';
 import {isListed} from '../cloudflare/membership.mjs';
 import {keybytes} from '../cloudflare/record.mjs';
 
 const reply=(status,message)=>Response.json({error:message},{status,headers:{'Cache-Control':'no-store'}});
 const ok=data=>Response.json(data,{headers:{'Cache-Control':'no-store'}});
+const diagnosticMethod=b=>['simulateTransaction','sendTransaction','getMultipleAccounts','getAccountInfo','getFeeForMessage','getTokenAccountsByOwner','getLatestBlockhash'].includes(b?.method)?b.method:'other';
 const random=()=>Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString('base64');
 async function limitedBody(req,limit){
   const reader=req.body?.getReader();if(!reader)throw Error();
@@ -18,15 +19,31 @@ async function limitedBody(req,limit){
 const signed=(spki,message,signature)=>verify('sha256',Buffer.from(message),createPublicKey({key:Buffer.from(spki,'base64'),format:'der',type:'spki'}),Buffer.from(signature,'base64'));
 export default {async fetch(req,env){
   const url=new URL(req.url);
-  if(req.method!=='POST'||url.protocol!=='https:'||url.host!=='rpc.neiropay.app'||url.search||!['/challenge','/enroll','/'].includes(url.pathname))return reply(404,'Unknown route');
+  if(req.method!=='POST'||url.protocol!=='https:'||url.host!=='rpc.neiropay.app'||url.search||!['/challenge','/enroll','/status','/'].includes(url.pathname))return reply(404,'Unknown route');
   const payer=req.headers.get('NPN-Payer');
   try{keybytes(payer);}catch{return reply(403,'Device proof required');}
-  const bucket=url.pathname==='/'?env.TRAFFIC:env.ENROLLMENT;
+  const bucket=['/','/status'].includes(url.pathname)?env.TRAFFIC:env.ENROLLMENT;
   if(!(await bucket.limit({key:req.headers.get('CF-Connecting-IP')||'unknown'})).success)return reply(429,'Try again later');
   return env.DEVICES.get(env.DEVICES.idFromName(payer)).fetch(req);
 }};
+// Service-binding only. The caller cannot supply an RPC method, account or upstream URL.
+export class ListingRegistry extends WorkerEntrypoint {
+  async listed(payer,url){
+    keybytes(payer);
+    const device=this.env.DEVICES.get(this.env.DEVICES.idFromName(payer));
+    if(!await device.enrolled())return false;
+    if(!(await this.env.REGISTRY_LIMIT.limit({key:payer})).success)throw Error('Listing check busy');
+    return isListed(payer,url,fetch,this.env.TRITON_MAINNET_RPC);
+  }
+}
 export class Device extends DurableObject{
   constructor(ctx,env){super(ctx,env);this.sql=ctx.storage.sql;this.sql.exec('CREATE TABLE IF NOT EXISTS recent (nonce TEXT PRIMARY KEY, ts INTEGER NOT NULL)');}
+  async enrolled(){
+    const key=await this.ctx.storage.get('key');
+    if(!key||key.until<=Date.now())return false;
+    const trust=await trustData();
+    return !key.serials.some(s=>Object.hasOwn(trust.revoked,s));
+  }
   async fetch(req){
     const path=new URL(req.url).pathname,payer=req.headers.get('NPN-Payer'),store=this.ctx.storage;
     try{
@@ -56,30 +73,35 @@ export class Device extends DurableObject{
       if(!signed(key.spki,'NPN RPC v1\n'+payer+'\n'+ts+'\n'+nonce+'\n'+hash,sig))return reply(403,'Invalid device proof');
       const now=Date.now();this.sql.exec('DELETE FROM recent WHERE ts < ?',now-95000);
       if(this.sql.exec('SELECT nonce FROM recent WHERE nonce=?',nonce).toArray().length)return reply(403,'Repeated request');
-      if(this.sql.exec('SELECT count(*) AS n FROM recent WHERE ts>?',now-60000).one().n>=180)return reply(429,'Device rate limit');
+      if(this.sql.exec('SELECT count(*) AS n FROM recent WHERE ts>?',now-60000).one().n>=180){console.warn('Device RPC rate limit');return reply(429,'Device rate limit');}
       this.sql.exec('INSERT INTO recent VALUES(?,?)',nonce,now);
       const trust=await trustData();if(key.serials.some(s=>Object.hasOwn(trust.revoked,s)))return reply(403,'Device credential revoked');
+      if(path==='/status')return ok({enrolled:true});
       const b=normalizeRequest(JSON.parse(raw));
       const upstream=this.env.TRITON_MAINNET_RPC;
       if(!upstream)return reply(503,'Managed RPC unavailable');
-      if(!allowed(b,payer,true))return reply(403,'Unsupported RPC request');
+      if(!allowed(b,payer,true)){
+        console.warn('Device RPC policy rejected',diagnosticMethod(b));
+        return reply(403,'Unsupported RPC request');
+      }
       const full=allowed(b,payer,false)?false:await isListed(payer,'https://seeker.neiropay.com/'+payer,fetch,upstream);
       if(!allowed(b,payer,full))return reply(403,'RPC method unavailable for this listing');
       // Validate the configured cluster even for bootstrap calls. Never return an upstream URL or error body.
       if(this.checked!==upstream){
         const r=await this.upstream(upstream,{jsonrpc:'2.0',id:1,method:'getGenesisHash',params:[]});
-        if(r.result!=='5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d')return reply(503,'Mainnet unavailable');
+        if(r.decoded.result!=='5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d')return reply(503,'Mainnet unavailable');
         this.checked=upstream;
       }
       const out=await this.upstream(upstream,b);
-      if(out.id!==b.id)return reply(503,'Invalid upstream response');
-      return ok(out.error?{jsonrpc:'2.0',id:b.id,error:{code:Number(out.error.code)||-32000,message:'Solana RPC rejected this request'}}:{jsonrpc:'2.0',id:b.id,result:out.result});
+      if(out.decoded.error)console.warn('Device RPC provider error',diagnosticMethod(b),Number(out.decoded.error.code));
+      return providerReply(out,b.id);
     }catch{return reply(path==='/enroll'?403:503,path==='/enroll'?'Device enrollment rejected':'Managed RPC unavailable');}
   }
   async upstream(url,body){
     const u=new URL(url);
     if(u.protocol!=='https:'||!['.rpcpool.com','.triton.one'].some(s=>u.hostname.endsWith(s)))throw Error();
     const res=await fetch(url,{method:'POST',redirect:'manual',headers:{'Content-Type':'application/json'},body:JSON.stringify(body),signal:AbortSignal.timeout(15000)});
-    if(!res.ok)throw Error();return JSON.parse(await limitedBody(res,2_000_000));
+    if(!res.ok){console.warn('Device RPC provider HTTP',diagnosticMethod(body),res.status);throw Error();}const text=(await limitedBody(res,2_000_000)).toString('utf8');
+    return {text,decoded:JSON.parse(text)};
   }
 }

@@ -55,6 +55,18 @@ final class Relay implements AutoCloseable {
         network=context.getSystemService(ConnectivityManager.class);network.registerDefaultNetworkCallback(networkChange);
         thread=new Thread(this::run,"operator-relay");thread.start();
     }
+    private static String publicError(JSONObject error){
+        if(error.optInt("code")!=-32093)return "Operator rejected the request. Check policy, funding or RPC availability.";
+        String detail=error.optString("message").toLowerCase(java.util.Locale.ROOT);
+        if(detail.contains("pric") || detail.contains("jupiter"))return "Operator could not obtain a token price.";
+        if(detail.contains("blockhash"))return "Operator RPC could not find the transaction blockhash.";
+        if(detail.contains("simulate"))return "Operator RPC could not simulate the transaction.";
+        if(detail.contains("invalid type") || detail.contains("deserialize") || detail.contains("parse") || detail.contains("invalid value")){
+            return "Operator could not decode a Solana RPC response.";
+        }
+        if(detail.contains("account"))return "Operator RPC could not read a required account.";
+        return "Operator could not complete its Solana RPC request.";
+    }
     private void run(){
         int delay=1;
         while(!stopped){
@@ -92,7 +104,7 @@ final class Relay implements AutoCloseable {
                                             if((!policyVerified || !payments) && body.optString("method").startsWith("sign"))throw new IllegalStateException();
                                             reply=Rpc.forward(body,token,100000);
                                             // Upstream transport errors can include the provider URL. Only return the error code publicly.
-                                            if(reply.has("error"))reply.put("error",new JSONObject().put("code",reply.getJSONObject("error").optInt("code",-32000)).put("message","Operator rejected the request. Check policy, funding or RPC availability."));
+                                            if(reply.has("error"))reply.put("error",new JSONObject().put("code",reply.getJSONObject("error").optInt("code",-32000)).put("message",publicError(reply.getJSONObject("error"))));
                                         }
                                         catch(Exception err){reply=new JSONObject().put("jsonrpc","2.0").put("id",body.opt("id")).put("error",new JSONObject().put("code",-32000).put("message","Local operator unavailable; reconcile prior requests before retry"));}
                                         if(!stopped && current==w)w.sendText(new JSONObject().put("type","reply").put("ticket",ticket).put("body",reply).toString());
