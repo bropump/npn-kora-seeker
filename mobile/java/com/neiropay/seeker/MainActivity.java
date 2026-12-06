@@ -37,6 +37,7 @@ import org.json.JSONObject;
 public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private SharedPreferences prefs;
     private MainScreenState uiState;
+    private static final long BALANCE_REFRESH_MS = 120_000L;
     private boolean readingBalance;
     private String publishedUrl;
     private long nextBalance;
@@ -99,6 +100,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         String initialRpc = savedRpc();
         uiState.setSavedRpcUrl(initialRpc);
         uiState.setRpcInput(initialRpc);
+        uiState.setRelayInput(Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN)));
         uiState.setCustomToml(advanced);
 
         String savedMode = prefs.getString("priceMode", "margin");
@@ -342,7 +344,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         try {
             String endpoint = uiState.getRpcInput().trim();
             Chain.requireHttps(endpoint);
-            String relayOrigin = "NeiroPay";
+            String relayOrigin = Relay.origin(uiState.getRelayInput().trim());
+            if (relayOrigin.isEmpty()) relayOrigin = Relay.DEFAULT_ORIGIN;
+            String previous = Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN));
+            boolean sharedRoutes = relayOrigin.equals(Relay.DEFAULT_ORIGIN)
+                || (!relayOrigin.equals(Relay.LEGACY_ORIGIN) && (!relayOrigin.equals(previous) || saved.optBoolean("sharedRoutes", !saved.has("relay"))));
             String cfg = config();
             if (secret.isEmpty()) {
                 byte[] random = new byte[32];
@@ -351,7 +357,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             }
             saved.put("rpcChosen", true)
                 .put("publicPayments", false)
-                .put("relay", relayOrigin)
+                .put("relay", relayOrigin).put("sharedRoutes", sharedRoutes)
                 .put("mainnetSchema", 1)
                 .put("rpc", endpoint)
                 .put("advanced", advanced)
@@ -377,7 +383,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             }
             Intent i = new Intent(this, OperatorService.class)
                 .putExtra("publicPayments", false)
-                .putExtra("relay", relayOrigin)
+                .putExtra("relay", relayOrigin).putExtra("sharedRoutes", sharedRoutes)
                 .putExtra("rpc", endpoint)
                 .putExtra("jupiter", "")
                 .putExtra("config", cfg)
@@ -436,6 +442,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void balance() {
         refreshSoon();
+        if (servicePresent()) startService(new Intent(this, OperatorService.class).setAction(OperatorService.RECHECK));
         if (operatorInfo().optString("payer").isEmpty()) {
             uiState.setRefreshingBalances(false);
             return;
@@ -500,7 +507,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         }
         readingBalance = true;
         if (userPull) uiState.setRefreshingBalances(true);
-        nextBalance = SystemClock.elapsedRealtime() + 20000;
+        nextBalance = SystemClock.elapsedRealtime() + BALANCE_REFRESH_MS;
 
         io.execute(() -> {
             String sol = "Unavailable", held = "Unavailable", earned = "Unavailable";
@@ -699,6 +706,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 long slot = Chain.checkMainnetFresh(endpoint);
                 ok = true;
                 value = "Mainnet verified · NEIRO mint (6 dec) · slot " + slot;
+            } catch (ManagedRpc.AuthRejectedException rejected) {
+                value = ManagedRpc.AuthRejectedException.MESSAGE;
             } catch (Exception e) {
                 value = e instanceof IllegalArgumentException ? e.getMessage() : "Unable to verify mainnet. Check your RPC and connection.";
             }
@@ -901,7 +910,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
                         uiState.setListingUrl(url);
                         uiState.setShowListingUrl(showUrl);
-                        uiState.setListingStatusText(publishedUrl == null && !url.isEmpty() ? "Checking mainnet listing…" : "Available after your mainnet listing is finalized");
+                        uiState.setListingStatusText(publishedUrl == null && !url.isEmpty() ? "Checking listing…" : "Not listed yet");
                         uiState.setListingBadge(showUrl ? "Listed" : pending ? "Pending" : (publishedUrl == null && !url.isEmpty()) ? "Checking" : "Not listed");
 
                         String payer = info.optString("payer");

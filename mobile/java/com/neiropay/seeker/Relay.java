@@ -17,17 +17,28 @@ final class Relay implements AutoCloseable {
     static final Set<String> METHODS = Set.of("liveness", "getVersion", "getConfig", "getBlockhash", "getPayerSigner", "getSupportedTokens", "estimateTransactionFee", "signTransaction", "signAndSendTransaction");
     private static final Set<String> FAST_METHODS = Set.of("liveness", "getVersion", "getConfig", "getPayerSigner", "getSupportedTokens");
     final String origin, payer, token;
+    final boolean sharedRoutes;
     final int koraPort;
     final Runnable onNetworkReady;
     final Earnings earnings;
     volatile boolean payments;
-    volatile boolean policyVerified = true;
+    interface MembershipCheck { boolean allows(Relay source) throws Exception; }
+    private final MembershipCheck membershipCheck;
     synchronized void setPayments(boolean allowed) { if (payments != allowed) { payments = allowed; dropSocket(); } }
     static String managedOrigin(byte[] address) {
         String alphabet = "abcdefghijklmnopqrstuvwxyz234567"; StringBuilder out = new StringBuilder(); int acc = 0, bits = 0;
         for (byte v : address) { acc = acc << 8 | (v & 255); bits += 8; while (bits >= 5) { bits -= 5; out.append(alphabet.charAt((acc >> bits) & 31)); } acc &= (1 << bits) - 1; }
         if (bits > 0) out.append(alphabet.charAt((acc << (5 - bits)) & 31));
         return "https://op-" + out + ".neiropay.com";
+    }
+    static final String DEFAULT_ORIGIN = "https://relay.neiropay.com";
+    static final String LEGACY_ORIGIN = "https://seeker.neiropay.com";
+    static String savedOrigin(String value) {
+        return value.equals("NeiroPay") ? LEGACY_ORIGIN : origin(value);
+    }
+    static String publicUrl(String origin, byte[] address, boolean sharedRoutes) {
+        if (sharedRoutes) return origin + "/" + MainActivity.base58(address);
+        return publicUrl(origin, address);
     }
     static String publicUrl(String origin, byte[] address) { if (origin.equals("https://seeker.neiropay.com")) return origin + "/" + MainActivity.base58(address); return origin.equals(managedOrigin(address)) ? origin + "/" : origin + "/kora/" + MainActivity.base58(address); }
 
@@ -74,8 +85,9 @@ final class Relay implements AutoCloseable {
             throw new IllegalArgumentException("Enter an HTTPS relay origin without a path or credentials.");
         return "https://" + u.getHost().toLowerCase(java.util.Locale.ROOT) + (u.getPort() < 0 || u.getPort() == 443 ? "" : ":" + u.getPort());
     }
-    Relay(Context context, String origin, OperatorKey key, String token, int koraPort, boolean payments, Status status, Runnable onNetworkReady) {
-        this.payments = payments; this.origin = origin; this.key = key; this.token = token; this.koraPort = koraPort; this.status = status; this.onNetworkReady = onNetworkReady; this.payer = MainActivity.base58(key.address); this.earnings = Earnings.get(context);
+    Relay(Context context, String origin, OperatorKey key, String token, int koraPort, boolean payments, boolean sharedRoutes, Status status, Runnable onNetworkReady, MembershipCheck membershipCheck) {
+        this.membershipCheck = membershipCheck;
+        this.sharedRoutes = sharedRoutes; this.payments = payments; this.origin = origin; this.key = key; this.token = token; this.koraPort = koraPort; this.status = status; this.onNetworkReady = onNetworkReady; this.payer = MainActivity.base58(key.address); this.earnings = Earnings.get(context);
         network = context.getSystemService(ConnectivityManager.class); network.registerDefaultNetworkCallback(networkChange);
         thread = new Thread(this::run, "operator-relay"); thread.start();
     }
@@ -99,7 +111,7 @@ final class Relay implements AutoCloseable {
             final java.util.concurrent.atomic.AtomicBoolean authenticated = new java.util.concurrent.atomic.AtomicBoolean();
             final java.util.concurrent.atomic.AtomicLong lastPong = new java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime());
             try {
-                WebSocket ws = new WebSocketFactory().setConnectionTimeout(8000).createSocket("wss" + origin.substring(5) + "/connect" + (origin.equals("https://seeker.neiropay.com") ? "/" + payer : ""));
+                WebSocket ws = new WebSocketFactory().setConnectionTimeout(8000).createSocket("wss" + origin.substring(5) + "/connect" + ((sharedRoutes || origin.equals(LEGACY_ORIGIN)) ? "/" + payer : ""));
                 current = ws; ws.setPingInterval(15000).setFrameQueueSize(20).setMaxPayloadSize(65536);
                 ws.addListener(new WebSocketAdapter() {
                     public void onPongFrame(WebSocket w, WebSocketFrame f) { lastPong.set(android.os.SystemClock.elapsedRealtime()); }
@@ -123,7 +135,7 @@ final class Relay implements AutoCloseable {
                                 Semaphore poolSlots = fast ? fastSlots : signSlots;
                                 ExecutorService pool = fast ? fastCalls : signCalls;
                                 if (!poolSlots.tryAcquire()) throw new IllegalArgumentException();
-                                if ((!payments || !policyVerified) && (method.equals("signTransaction") || method.equals("signAndSendTransaction"))) {
+                                if (!payments && (method.equals("signTransaction") || method.equals("signAndSendTransaction"))) {
                                     poolSlots.release();
                                     JSONObject denied = new JSONObject().put("jsonrpc", "2.0").put("id", body.opt("id")).put("error", new JSONObject().put("code", -32601).put("message", "Operator has not enabled public sponsorship"));
                                     w.sendText(new JSONObject().put("type", "reply").put("ticket", ticket).put("body", denied).toString());
@@ -137,7 +149,9 @@ final class Relay implements AutoCloseable {
                                     JSONObject reply = null;
                                     try {
                                         try {
-                                            if ((!policyVerified || !payments) && method.startsWith("sign")) throw new IllegalStateException();
+                                            if ((method.startsWith("sign") || method.equals("estimateTransactionFee")) &&
+                                                (!membershipCheck.allows(Relay.this) || stopped || current != w))
+                                                throw new IllegalStateException();
                                             reply = koraPort > 0
                                                 ? Rpc.forwardDirect(koraPort, body, token, 100000)
                                                 : Rpc.forward(body, token, 100000);

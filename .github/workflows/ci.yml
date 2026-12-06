@@ -22,15 +22,12 @@ jobs:
         with:
           node-version: '24'
 
-      - name: Test Cloudflare relay membership & admission
-        run: node --test relay/cloudflare/membership.test.mjs
-
-      - name: Install gateway dependencies
-        working-directory: relay/gateway
+      - name: Install relay and gateway dependencies
+        working-directory: relay
         run: npm ci
 
-      - name: Test Managed RPC gateway attestation & policy
-        working-directory: relay/gateway
+      - name: Test Seeker relay, RPC gateway and hardware attestation
+        working-directory: relay
         run: npm test
 
   shell-scripts-sanity:

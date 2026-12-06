@@ -41,6 +41,7 @@ public class OperatorService extends Service {
 
     private volatile PeerTls tls;
     private OperatorKey operatorKey;
+    private boolean sharedRoutes;
     private String relayOrigin = "", peerToken = "";
     private volatile Relay relay;
     private String sessionRpc;
@@ -67,42 +68,97 @@ public class OperatorService extends Service {
             relayStatus("Awaiting listing");
         } else if (relay == null) {
             relayStatus("Connecting");
-            relay = new Relay(this, relayOrigin, operatorKey, peerToken, tls.backend, listed, this::relayStatus, this::prewarmHotCaches);
-        } else { relay.setPayments(listed); relay.policyVerified = true; }
+            relay = new Relay(this, relayOrigin, operatorKey, peerToken, tls.backend, listed, sharedRoutes, this::relayStatus, this::prewarmHotCaches, this::canServePaidRequest);
+        } else { relay.setPayments(listed); }
     }
-    // Only the single membership executor accesses this cache. Settings changes restart Kora.
+    // Only the single membership executor accesses localConfig/bootstrapRetry. Settings changes restart Kora.
+    private static final long MEMBERSHIP_TTL_MS = 15 * 60_000L;
+    private static final long RECONNECT_SKIP_MS = 60_000L;
     private PeerTls configPeer;
     private JSONObject localConfig;
+    private java.util.concurrent.ScheduledFuture<?> bootstrapRetry;
+    private int bootstrapDelaySec = 15;
+    private volatile Relay checkedRelay;
+    private volatile long checkedAt;
+    private boolean canServePaidRequest(Relay source) throws Exception {
+        if (stopping || relay != source || !source.payments) return false;
+        if (checkedRelay == source && SystemClock.elapsedRealtime() - checkedAt < MEMBERSHIP_TTL_MS) {
+            return true;
+        }
+        return membership.submit(() -> {
+            if (stopping || relay != source || !source.payments) return false;
+            if (checkedRelay != source || SystemClock.elapsedRealtime() - checkedAt >= MEMBERSHIP_TTL_MS) {
+                syncMembership();
+            }
+            return !stopping && relay == source && checkedRelay == source && source.payments;
+        }).get(20, java.util.concurrent.TimeUnit.SECONDS);
+    }
+    private void cancelBootstrapRetry() {
+        if (bootstrapRetry != null) {
+            bootstrapRetry.cancel(false);
+            bootstrapRetry = null;
+        }
+    }
+    private void scheduleBootstrapRetry() {
+        cancelBootstrapRetry();
+        if (stopping || tls == null || relayOrigin.isEmpty() || membership.isShutdown()) return;
+        int delay = bootstrapDelaySec;
+        bootstrapDelaySec = Math.min(60, bootstrapDelaySec * 2);
+        bootstrapRetry = membership.schedule(this::syncMembership, delay, java.util.concurrent.TimeUnit.SECONDS);
+    }
     private void syncMembership() {
+        cancelBootstrapRetry();
+        checkedRelay = null;
         try {
             if (stopping || tls == null || relayOrigin.isEmpty()) return;
-            if (!managedRelay() && !"Connected".equals(connectedState)) { writeMembership("Connecting your URL…"); return; }
-            String key = MainActivity.base58(operatorKey.address), url = Relay.publicUrl(relayOrigin, operatorKey.address);
+            if (!managedRelay() && !"Connected".equals(connectedState)) {
+                writeMembership("Connecting your URL…");
+                scheduleBootstrapRetry();
+                return;
+            }
+            String key = MainActivity.base58(operatorKey.address), url = Relay.publicUrl(relayOrigin, operatorKey.address, sharedRoutes);
             Listing entry = new Listing(this, sessionRpc, url, peerToken, key);
             PeerTls currentPeer = tls;
             entry.prepare(currentPeer == configPeer ? localConfig : null);
             if (tls != currentPeer || currentPeer == null) return;
             configPeer = currentPeer;
             localConfig = entry.localConfig;
-            if (stopping || !url.equals(Relay.publicUrl(relayOrigin, operatorKey.address))) return;
+            if (stopping || !url.equals(Relay.publicUrl(relayOrigin, operatorKey.address, sharedRoutes))) return;
             if (entry.unchanged && managedRelay() && !ManagedRpc.URL.equals(sessionRpc)) ManagedRpc.ensureRelayEnrollment();
-            updateRelay(entry.unchanged);
-            if (entry.unchanged) { writeMembership("Listed on mainnet"); return; }
+            if (entry.unchanged) {
+                bootstrapDelaySec = 15;
+                long verifiedAt = SystemClock.elapsedRealtime();
+                if (relay != null) {
+                    checkedRelay = relay;
+                    checkedAt = verifiedAt;
+                }
+                updateRelay(true);
+                checkedRelay = relay;
+                checkedAt = verifiedAt;
+                writeMembership("Listed on mainnet");
+                return;
+            }
+            updateRelay(false);
             long balance = ((org.json.JSONObject) Chain.call(sessionRpc, "getBalance", new org.json.JSONArray().put(key))).getLong("value");
             long cost = entry.setupCost();
             long reserve = Chain.rentExemption(sessionRpc, 0);
             writeMembership(balance < cost + reserve ? "Fund SOL · " + entry.fundingTerms() : entry.recordMatches ? "Set up NEIRO fee account" : "Ready to list · approve setup");
+            scheduleBootstrapRetry();
         } catch (Exception e) {
-            Relay current = relay;
-            if (current != null) current.policyVerified = false;
             writeMembership("Checking mainnet listing…");
+            scheduleBootstrapRetry();
         }
     }
 
     private boolean publicPayments;
     private synchronized void relayStatus(String value) {
         if (stopping && !"Offline".equals(value)) return;
+        boolean reconnected = "Connected".equals(value) && !"Connected".equals(connectedState);
         connectedState = value;
+        if (reconnected && !stopping && !membership.isShutdown()
+                && (checkedRelay != relay || SystemClock.elapsedRealtime() - checkedAt >= RECONNECT_SKIP_MS)) {
+            membership.execute(this::syncMembership);
+        }
         try {
             android.util.AtomicFile f = new android.util.AtomicFile(new File(getFilesDir(), "relay-status")); FileOutputStream stream = f.startWrite();
             try { stream.write(value.getBytes(StandardCharsets.UTF_8)); f.finishWrite(stream); } catch (Exception e) { f.failWrite(stream); }
@@ -120,7 +176,7 @@ public class OperatorService extends Service {
         prewarmHotCaches();
         relayStatus(relayOrigin.isEmpty() ? "Disabled" : "Awaiting listing");
         updateRelay(false);
-        membership.scheduleWithFixedDelay(this::syncMembership, 2, 20, java.util.concurrent.TimeUnit.SECONDS);
+        if (managedRelay()) membership.execute(this::syncMembership);
         writeMembership("Checking mainnet listing…");
         state("Running");
         getSystemService(NotificationManager.class).notify(23, notice("Kora is serving mainnet peer requests"));
@@ -144,7 +200,7 @@ public class OperatorService extends Service {
     }
     @Override public int onStartCommand(Intent intent, int flags, int id) {
         if (intent != null && RECHECK.equals(intent.getAction())) {
-            if (active && !stopping) membership.execute(this::syncMembership); else if (!active) stopSelf();
+            if (active && !stopping) membership.execute(() -> { bootstrapDelaySec = 15; syncMembership(); }); else if (!active) stopSelf();
             return active ? START_STICKY : START_NOT_STICKY;
         }
         if (intent != null && LINK.equals(intent.getAction())) {
@@ -152,11 +208,11 @@ public class OperatorService extends Service {
             try {
                 org.json.JSONObject settings = SettingsVault.open(new String(new AtomicFile(sessionFile(this)).readFully(), StandardCharsets.UTF_8));
                 synchronized (this) {
-                    settings.put("relay", "NeiroPay"); saveSession(settings);
-                    relayOrigin = "https://seeker.neiropay.com"; if (relay != null) { relay.close(); relay = null; }
-                    node.value.put("url", Relay.publicUrl(relayOrigin, operatorKey.address));
+                    settings.put("relay", Relay.DEFAULT_ORIGIN).put("sharedRoutes", true); saveSession(settings);
+                    sharedRoutes = true; relayOrigin = Relay.DEFAULT_ORIGIN; if (relay != null) { relay.close(); relay = null; }
+                    node.value.put("url", Relay.publicUrl(relayOrigin, operatorKey.address, sharedRoutes));
                     writeOperatorInfo();
-                    relayStatus("Awaiting listing"); membership.execute(this::syncMembership);
+                    updateRelay(false); membership.execute(this::syncMembership);
                 }
             } catch (Exception e) { relayStatus("Unable to connect"); }
             return START_STICKY;
@@ -183,7 +239,7 @@ public class OperatorService extends Service {
         try {
             org.json.JSONObject settings;
             if (intent != null && intent.hasExtra("rpc")) {
-                settings = new org.json.JSONObject().put("rpcChosen", true).put("relay", intent.getStringExtra("relay")).put("publicPayments", intent.getBooleanExtra("publicPayments", false));
+                settings = new org.json.JSONObject().put("rpcChosen", true).put("relay", intent.getStringExtra("relay")).put("sharedRoutes", intent.getBooleanExtra("sharedRoutes", false)).put("publicPayments", intent.getBooleanExtra("publicPayments", false));
                 for (String name : new String[]{"rpc", "config", "jupiter", "token"}) settings.put(name, intent.getStringExtra(name));
                 synchronized (this) { if (stopping) return; saveSession(settings); }
             } else {
@@ -212,8 +268,8 @@ public class OperatorService extends Service {
             OperatorKey key = new OperatorKey(OperatorKey.MAINNET); key.earnings = Earnings.get(this);
             node = new JSONObjectHolder();
             node.value.put("payer", MainActivity.base58(key.address)).put("storage", key.protection).put("genesis", OperatorKey.MAINNET);
-            String selected = settings.optString("relay", ""); relayOrigin = selected.equals("NeiroPay") ? "https://seeker.neiropay.com" : Relay.origin(selected); publicPayments = settings.optBoolean("publicPayments", false); node.value.put("publicPayments", publicPayments); operatorKey = key; peerToken = token;
-            if (!relayOrigin.isEmpty()) node.value.put("url", Relay.publicUrl(relayOrigin, key.address));
+            String selected = settings.optString("relay", Relay.DEFAULT_ORIGIN); sharedRoutes = settings.optBoolean("sharedRoutes", selected.equals(Relay.DEFAULT_ORIGIN)); relayOrigin = Relay.savedOrigin(selected); publicPayments = settings.optBoolean("publicPayments", false); node.value.put("publicPayments", publicPayments); operatorKey = key; peerToken = token;
+            if (!relayOrigin.isEmpty()) node.value.put("url", Relay.publicUrl(relayOrigin, key.address, sharedRoutes));
             String result = Engine.run(this, settings.getString("config"), rpc, OperatorKey.MAINNET, key, key.address, token, jup);
             if (!stopping) throw new IllegalStateException(result == null || result.isEmpty() ? "Kora exited" : result);
         } catch (Throwable failure) {

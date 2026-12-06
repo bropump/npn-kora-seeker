@@ -42,3 +42,8 @@ node_modules/
 *.idsig
 *.log
 .DS_Store
+
+# Private state for the self-hosted relay
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal

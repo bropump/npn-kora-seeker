@@ -45,31 +45,93 @@ async function rpcCall(rpc,method,params,rpcFetch) {
   return reply.result;
 }
 
-let checkedRpc;
-let checkedUntil=0;
+const GENESIS_TTL_MS = 3_600_000;
+const genesisCache = new Map();     // rpc -> untilMs
+const genesisInFlight = new Map();  // rpc -> Promise<void>
+const listingCache = new Map();     // `${rpc}\0${payer}\0${urlKey}` -> untilMs (positive hits only)
+const listingInFlight = new Map();  // `${rpc}\0${payer}\0${urlKey}` -> Promise<boolean>
 
-// Check the finalized account for each admission and request. Caching a positive
-// result here would keep a removed operator's URL working.
-export async function isListed(payer,publicUrl,rpcFetch,rpc) {
-  if(!rpc)throw Error('Triton registry endpoint required');
-  const endpoint=new URL(rpc);
-  if(endpoint.protocol!=='https:' || !['.rpcpool.com','.triton.one'].some(s=>endpoint.hostname.endsWith(s)))
+export function invalidateListing(payer) {
+  const needle = `\0${payer}\0`;
+  for (const key of listingCache.keys()) if (key.includes(needle)) listingCache.delete(key);
+}
+
+export function resetListingCache() {
+  genesisCache.clear();
+  genesisInFlight.clear();
+  listingCache.clear();
+  listingInFlight.clear();
+}
+
+async function ensureMainnetGenesis(rpc, rpcFetch) {
+  const until = genesisCache.get(rpc) || 0;
+  if (Date.now() < until) return;
+  let pending = genesisInFlight.get(rpc);
+  if (!pending) {
+    pending = (async () => {
+      if (await rpcCall(rpc, 'getGenesisHash', [], rpcFetch) !== MAINNET)
+        throw Error('Expected Solana mainnet');
+      genesisCache.set(rpc, Date.now() + GENESIS_TTL_MS);
+    })().finally(() => { genesisInFlight.delete(rpc); });
+    genesisInFlight.set(rpc, pending);
+  }
+  return pending;
+}
+
+// Verify the finalized SPL Record on mainnet. Coalesces concurrent checks for the
+// same operator/URL and supports an optional short positive TTL cache (invalidated
+// on disconnect). Negative results and errors are never cached.
+export async function isListed(payer, publicUrl, rpcFetch, rpc, options = {}) {
+  if (!rpc) throw Error('Triton registry endpoint required');
+  const endpoint = new URL(rpc);
+  if (endpoint.protocol !== 'https:' || !['.rpcpool.com', '.triton.one'].some(s => endpoint.hostname.endsWith(s)))
     throw Error('Triton registry endpoint required');
-  if (rpc !== checkedRpc || Date.now() >= checkedUntil) {
-    if (await rpcCall(rpc,'getGenesisHash',[],rpcFetch) !== MAINNET)
-      throw Error('Expected Solana mainnet');
-    checkedRpc=rpc;
-    checkedUntil=Date.now()+3600000;
+
+  const cacheMs = Number.isSafeInteger(options.cacheMs) && options.cacheMs > 0 ? options.cacheMs : 0;
+  const urlKey = Array.isArray(publicUrl) ? publicUrl.join('|') : String(publicUrl);
+  const key = `${rpc}\0${payer}\0${urlKey}`;
+  const now = Date.now();
+  if (cacheMs > 0) {
+    const until = listingCache.get(key);
+    if (until !== undefined) {
+      if (until > now) return true;
+      listingCache.delete(key);
+    }
   }
-  const address=recordAddress(payer);
-  const result=await rpcCall(rpc,'getAccountInfo',[address,{commitment:'finalized',encoding:'base64'}],rpcFetch);
-  if (!Number.isSafeInteger(result?.context?.slot) || !Object.hasOwn(result,'value')) throw Error('Incomplete registry response');
-  const account=result.value;
-  if (!account || !Number.isSafeInteger(account.lamports) || account.lamports <= 0) return false;
-  try {
-    const listing = readRecord(address, account, MAINNET);
-    return listing.operator === payer && listing.payment === payer && listing.url === publicUrl;
-  } catch {
-    return false;
-  }
+  const existing = listingInFlight.get(key);
+  if (existing) return existing;
+
+  const job = (async () => {
+    await ensureMainnetGenesis(rpc, rpcFetch);
+    const address = recordAddress(payer);
+    const result = await rpcCall(rpc, 'getAccountInfo', [address, {commitment: 'finalized', encoding: 'base64'}], rpcFetch);
+    if (!Number.isSafeInteger(result?.context?.slot) || !Object.hasOwn(result, 'value')) throw Error('Incomplete registry response');
+    const account = result.value;
+    if (!account || !Number.isSafeInteger(account.lamports) || account.lamports <= 0) {
+      listingCache.delete(key);
+      return false;
+    }
+    let ok = false;
+    try {
+      const listing = readRecord(address, account, MAINNET);
+      ok = listing.operator === payer && listing.payment === payer &&
+        (Array.isArray(publicUrl) ? publicUrl.includes(listing.url) : listing.url === publicUrl);
+    } catch {
+      ok = false;
+    }
+    if (ok && cacheMs > 0) {
+      if (listingCache.size >= 16_384) {
+        const ts = Date.now();
+        for (const [k, u] of listingCache) if (u <= ts) listingCache.delete(k);
+        if (listingCache.size >= 16_384) listingCache.delete(listingCache.keys().next().value);
+      }
+      listingCache.set(key, Date.now() + cacheMs);
+    } else {
+      listingCache.delete(key);
+    }
+    return ok;
+  })().finally(() => { listingInFlight.delete(key); });
+
+  listingInFlight.set(key, job);
+  return job;
 }

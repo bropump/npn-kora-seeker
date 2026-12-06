@@ -152,7 +152,7 @@ internal class MainScreenState {
     // Listing
     var listingUrl by mutableStateOf("")
     var showListingUrl by mutableStateOf(false)
-    var listingStatusText by mutableStateOf("Available after your mainnet listing is finalized")
+    var listingStatusText by mutableStateOf("Not listed yet")
     var listingBadge by mutableStateOf("Not listed")
     var showReceiptButton by mutableStateOf(false)
     var receiptButtonLabel by mutableStateOf("Receipt")
@@ -165,6 +165,7 @@ internal class MainScreenState {
     var strictFee by mutableStateOf(true)
     var capSol by mutableStateOf("0.0001")
     var rateLimit by mutableStateOf("10")
+    var relayInput by mutableStateOf(Relay.DEFAULT_ORIGIN)
     var rpcInput by mutableStateOf(ManagedRpc.URL)
     var customToml by mutableStateOf("")
 
@@ -324,16 +325,28 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
                 ),
                 title = {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        if (state.selectedTab == 0) {
-                            Image(painterResource(R.drawable.neiro_coin), contentDescription = null,
-                                modifier = Modifier.size(26.dp).clip(CircleShape))
+                    AnimatedContent(
+                        targetState = state.selectedTab,
+                        transitionSpec = { fadeIn(tween(150)) togetherWith fadeOut(tween(100)) },
+                        label = "topbar-title"
+                    ) { tab ->
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            if (tab == 0) {
+                                Image(
+                                    painterResource(R.drawable.neiro_coin),
+                                    contentDescription = null,
+                                    modifier = Modifier.size(26.dp).clip(CircleShape)
+                                )
+                            }
+                            Text(
+                                listOf("NPN Kora", "Activity", "Wallet", "Settings")[tab],
+                                style = MaterialTheme.typography.titleLarge,
+                                maxLines = 1
+                            )
                         }
-                        Text(listOf("NPN Kora", "Activity", "Wallet", "Settings")[state.selectedTab],
-                            style = MaterialTheme.typography.titleLarge, maxLines = 1)
                     }
                 }
             )
@@ -454,7 +467,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
             title = { Text("Load Bunny operator template?") },
             text = {
                 Text(
-                    "This loads the published broad program policy with a 0.25 SOL per-transaction allowance and Jupiter pricing. Review the full TOML before starting."
+                    "Loads the Bunny template (0.25 SOL cap, Jupiter pricing). Review before starting."
                 )
             },
             dismissButton = {
@@ -577,7 +590,7 @@ private fun NodeTab(
                         )
                     }
                     Text(
-                        text = "Enter your own HTTPS Solana mainnet RPC in Settings if the gateway rejects community builds.",
+                        text = "Custom HTTPS mainnet RPC recommended.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     FilledTonalButton(
@@ -588,7 +601,7 @@ private fun NodeTab(
                             contentColor = npn.warningContainer
                         )
                     ) {
-                        Text("Configure RPC in Settings")
+                        Text("Set RPC")
                         Spacer(Modifier.width(6.dp))
                         Icon(
                             painter = painterResource(R.drawable.ms_chevron_right),
@@ -1219,7 +1232,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                     }
                 } else {
                     Text(
-                        text = "Start the operator on the Node tab to create your wallet.",
+                        text = "Start node to create wallet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = npn.heroSubtext
                     )
@@ -1280,7 +1293,7 @@ private fun SettingsTab(
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Pricing, signing policy, and rate limits are currently controlled by your custom Kora TOML configuration.",
+                            text = "Controlled by custom TOML.",
                             style = MaterialTheme.typography.bodyMedium
                         )
                         Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1331,7 +1344,7 @@ private fun SettingsTab(
                                     value = state.marginPercent,
                                     onValueChange = { state.marginPercent = it },
                                     enabled = formEnabled,
-                                    label = { Text("Markup on network cost (%)") },
+                                    label = { Text("Markup (%)") },
                                     suffix = { Text("%") },
                                     singleLine = true,
                                     shape = RoundedCornerShape(16.dp),
@@ -1363,7 +1376,7 @@ private fun SettingsTab(
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "Skip if fee won't cover cost",
+                                        text = "Require fee ≥ cost",
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.weight(1f).padding(end = 12.dp)
@@ -1377,7 +1390,7 @@ private fun SettingsTab(
                             }
                             else -> {
                                 Text(
-                                    text = "Customers pay nothing. Operator covers fees in SOL.",
+                                    text = "Free for users.",
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1400,23 +1413,20 @@ private fun SettingsTab(
                     value = state.capSol,
                     onValueChange = { state.capSol = it },
                     enabled = formEnabled,
-                    label = { Text("Max network fee (SOL)") },
+                    label = { Text("Max fee (SOL)") },
                     suffix = { Text("SOL") },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
-                    supportingText = {
-                        Text("Rejects transactions with a higher Solana fee.")
-                    },
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
-                    value = if (formEnabled) state.rateLimit else "From custom Kora TOML",
+                    value = if (formEnabled) state.rateLimit else "From custom TOML",
                     onValueChange = { if (formEnabled) state.rateLimit = it },
                     enabled = formEnabled,
-                    label = { Text("Request limit (calls/sec)") },
+                    label = { Text("Rate limit") },
                     suffix = { if (formEnabled) Text("/sec") },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -1452,6 +1462,19 @@ private fun SettingsTab(
                 } else null
             ) {
                 OutlinedTextField(
+                    value = state.relayInput,
+                    onValueChange = { state.relayInput = it },
+                    label = { Text("Relay URL") },
+                    placeholder = { Text("https://relay.neiropay.com") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = state.rpcInput,
                     onValueChange = { state.rpcInput = it },
                     label = { Text("RPC URL") },
@@ -1470,9 +1493,6 @@ private fun SettingsTab(
                                 contentDescription = if (showRpcUrl) "Hide RPC URL" else "Show RPC URL"
                             )
                         }
-                    },
-                    supportingText = {
-                        Text("HTTPS Solana mainnet endpoint.")
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1503,7 +1523,7 @@ private fun SettingsTab(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Enter your own HTTPS mainnet RPC URL if the gateway rejects community builds.",
+                                text = "Enter a custom HTTPS RPC if rejected.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -1549,7 +1569,7 @@ private fun SettingsTab(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Verify mainnet & NEIRO mint")
+                        Text("Verify RPC")
                     }
                 }
 
@@ -1568,32 +1588,32 @@ private fun SettingsTab(
                 iconFg = npn.swapWellFg
             ) {
                 DiagnosticRow(
-                    title = "Check Solana RPC",
-                    subtitle = if (state.operatorRunningForProbe) "Request blockhash through Kora" else "Start operator to probe Kora",
+                    title = "Check RPC",
+                    subtitle = if (state.operatorRunningForProbe) "Blockhash via Kora" else "Node offline",
                     result = state.diagRpc,
                     enabled = state.operatorRunningForProbe && state.diagRpc.status != DiagStatus.Running,
                     onClick = callbacks::onCheckRpc
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
-                    title = "Check NEIRO price",
-                    subtitle = "Query price.neiropay.app oracle",
+                    title = "Check price",
+                    subtitle = "price.neiropay.app",
                     result = state.diagPrice,
                     enabled = state.diagPrice.status != DiagStatus.Running,
                     onClick = callbacks::onCheckPrice
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
-                    title = "Test NEIRO fee quote",
-                    subtitle = if (state.operatorRunningForProbe) "Simulate read-only fee estimate" else "Start operator to test quotes",
+                    title = "Test fee quote",
+                    subtitle = if (state.operatorRunningForProbe) "Read-only estimate" else "Node offline",
                     result = state.diagQuote,
                     enabled = state.operatorRunningForProbe && state.diagQuote.status != DiagStatus.Running,
                     onClick = callbacks::onTestFeeQuote
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
-                    title = "Test mainnet & signer",
-                    subtitle = "Mainnet genesis + Ed25519 sign",
+                    title = "Test signer",
+                    subtitle = "Mainnet + Ed25519",
                     result = state.diagDevice,
                     enabled = state.diagDevice.status != DiagStatus.Running,
                     onClick = callbacks::onTestDevice
@@ -1610,29 +1630,29 @@ private fun SettingsTab(
                 iconFg = MaterialTheme.colorScheme.onSecondaryContainer
             ) {
                 SettingsActionRow(
-                    title = "Battery settings",
-                    subtitle = "Allow background operation",
+                    title = "Battery",
+                    subtitle = "Background execution",
                     icon = R.drawable.ms_bolt,
                     onClick = callbacks::onOpenBatterySettings
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
                     title = "Copy AI brief",
-                    subtitle = "Current policy prompt",
+                    subtitle = "Policy prompt",
                     icon = R.drawable.ms_content_copy,
                     onClick = callbacks::onCopyAiBrief
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
-                    title = "Edit Kora TOML",
-                    subtitle = if (formEnabled) "Raw Kora 3.0 config" else "Custom TOML active",
+                    title = "Edit TOML",
+                    subtitle = if (formEnabled) "Raw config" else "Custom active",
                     icon = R.drawable.ms_code,
                     onClick = callbacks::onOpenTomlEditor
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
-                    title = "Load Bunny preset",
-                    subtitle = "0.25 SOL allowance",
+                    title = "Bunny preset",
+                    subtitle = "0.25 SOL cap",
                     icon = R.drawable.ms_receipt_long,
                     onClick = { state.bunnyConfirmOpen = true }
                 )
@@ -1919,7 +1939,7 @@ private fun TomlEditorDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Paste Kora TOML from your agent or edit directly. Review fee-payer permissions before applying.",
+                    text = "Edit raw Kora TOML. Keep RPC credentials in Settings.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
