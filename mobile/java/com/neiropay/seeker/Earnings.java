@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 /** Only the Kora transaction signer writes receipts. Owner actions use a separate signing path. */
 final class Earnings extends SQLiteOpenHelper {
-    private static final int DATABASE_VERSION = 2;
+    private static final int DATABASE_VERSION = 3;
     private static final int MAX_ATTEMPTS = 24;
     private static final int MAX_EVENTS_PER_PAYER = 2000;
     private static final int PRUNE_EVERY = 50;
@@ -25,13 +25,13 @@ final class Earnings extends SQLiteOpenHelper {
 
     static final class EventRow {
         final long id, timestampMs, latencyMs, feeLamports;
-        final String method, signature, feeNeiro, status;
+        final String method, signature, feeNeiro, status, purpose;
         final boolean ok;
         final int errorCode;
 
         EventRow(long id, long timestampMs, long latencyMs, long feeLamports,
                  String method, String signature, String feeNeiro, String status,
-                 boolean ok, int errorCode) {
+                 boolean ok, int errorCode, String purpose) {
             this.id = id;
             this.timestampMs = timestampMs;
             this.latencyMs = latencyMs;
@@ -40,6 +40,7 @@ final class Earnings extends SQLiteOpenHelper {
             this.signature = signature;
             this.feeNeiro = feeNeiro;
             this.status = status;
+            this.purpose = purpose;
             this.ok = ok;
             this.errorCode = errorCode;
         }
@@ -51,12 +52,12 @@ final class Earnings extends SQLiteOpenHelper {
         final int[] hourlyCounts;
         final int[] hourlyPayments;
         final List<EventRow> payments;
-        final List<EventRow> events;
+        final List<EventRow> events, quotes;
 
         AnalyticsSnapshot(int totalPayments, int payments24h, int totalQuotes, int quotes24h,
                           int totalRequests24h, int successRequests24h, long avgLatencyMs,
                           int[] hourlyCounts, int[] hourlyPayments,
-                          List<EventRow> payments, List<EventRow> events) {
+                          List<EventRow> payments, List<EventRow> events, List<EventRow> quotes) {
             this.totalPayments = totalPayments;
             this.payments24h = payments24h;
             this.totalQuotes = totalQuotes;
@@ -68,6 +69,7 @@ final class Earnings extends SQLiteOpenHelper {
             this.hourlyPayments = hourlyPayments;
             this.payments = payments;
             this.events = events;
+            this.quotes = quotes;
         }
     }
 
@@ -95,6 +97,7 @@ final class Earnings extends SQLiteOpenHelper {
         db.execSQL("CREATE TABLE totals (payer TEXT PRIMARY KEY, amount TEXT NOT NULL)");
         db.execSQL("CREATE TABLE events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, payer TEXT NOT NULL, method TEXT NOT NULL, ok INTEGER NOT NULL, latency_ms INTEGER NOT NULL, signature TEXT NOT NULL DEFAULT '', fee_neiro TEXT NOT NULL DEFAULT '', fee_lamports INTEGER NOT NULL DEFAULT 0, error_code INTEGER NOT NULL DEFAULT 0)");
         db.execSQL("CREATE INDEX events_payer_ts ON events(payer,ts DESC)");
+        addPurposeColumns(db);
     }
 
     @Override public void onUpgrade(SQLiteDatabase db, int oldVersion, int newVersion) {
@@ -107,6 +110,19 @@ final class Earnings extends SQLiteOpenHelper {
             db.execSQL("CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, payer TEXT NOT NULL, method TEXT NOT NULL, ok INTEGER NOT NULL, latency_ms INTEGER NOT NULL, signature TEXT NOT NULL DEFAULT '', fee_neiro TEXT NOT NULL DEFAULT '', fee_lamports INTEGER NOT NULL DEFAULT 0, error_code INTEGER NOT NULL DEFAULT 0)");
             db.execSQL("CREATE INDEX IF NOT EXISTS events_payer_ts ON events(payer,ts DESC)");
         }
+        if (oldVersion < 3) {
+            addPurposeColumns(db);
+            // Old requests have no transaction payload. Their customer/test origin is unknowable.
+            db.execSQL("UPDATE events SET method='legacyEstimate' WHERE method='estimateTransactionFee'");
+        }
+    }
+
+    private static void addPurposeColumns(SQLiteDatabase db) {
+        db.execSQL("ALTER TABLE events ADD COLUMN purpose TEXT NOT NULL DEFAULT ''");
+        db.execSQL("ALTER TABLE receipts ADD COLUMN purpose TEXT NOT NULL DEFAULT ''");
+        db.execSQL("CREATE TABLE quote_totals(payer TEXT PRIMARY KEY, count INTEGER NOT NULL)");
+        db.execSQL("CREATE TRIGGER count_quotes AFTER INSERT ON events WHEN NEW.method='estimateTransactionFee' AND NEW.ok=1 " +
+            "BEGIN INSERT INTO quote_totals(payer,count) VALUES(NEW.payer,1) ON CONFLICT(payer) DO UPDATE SET count=count+1; END");
     }
 
     void record(String payer, String recipient, String sig) {
@@ -116,7 +132,7 @@ final class Earnings extends SQLiteOpenHelper {
     }
 
     void logEventAsync(String payer, String method, boolean ok, long latencyMs,
-                       String signature, String feeNeiroRaw, long feeLamports, int errorCode) {
+                       String signature, String feeNeiroRaw, long feeLamports, int errorCode, String purpose) {
         if (payer == null || payer.isEmpty() || method == null || method.isEmpty()) return;
         final long ts = System.currentTimeMillis();
         final long lat = Math.max(0L, latencyMs);
@@ -128,12 +144,14 @@ final class Earnings extends SQLiteOpenHelper {
                 try {
                     SQLiteDatabase db = getWritableDatabase();
                     db.execSQL(
-                        "INSERT INTO events(ts,payer,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code) VALUES(?,?,?,?,?,?,?,?,?)",
-                        new Object[]{ts, payer, method, ok ? 1 : 0, lat, sig, fee, lamps, errorCode});
+                        "INSERT INTO events(ts,payer,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code,purpose) VALUES(?,?,?,?,?,?,?,?,?,?)",
+                        new Object[]{ts, payer, method, ok ? 1 : 0, lat, sig, fee, lamps, errorCode, purpose});
+                    if (ok && !sig.isEmpty() && !purpose.isEmpty())
+                        db.execSQL("UPDATE receipts SET purpose=? WHERE signature=? AND payer=?", new Object[]{purpose,sig,payer});
                     if ((eventWrites.incrementAndGet() % PRUNE_EVERY) == 0) {
                         db.execSQL(
-                            "DELETE FROM events WHERE payer=? AND id NOT IN (SELECT id FROM events WHERE payer=? ORDER BY id DESC LIMIT " + MAX_EVENTS_PER_PAYER + ")",
-                            new Object[]{payer, payer});
+                            "DELETE FROM events WHERE payer=? AND (method!='estimateTransactionFee' OR ts<?) AND id NOT IN (SELECT id FROM events WHERE payer=? ORDER BY id DESC LIMIT " + MAX_EVENTS_PER_PAYER + ")",
+                            new Object[]{payer, ts - 86_400_000L, payer});
                     }
                 } catch (Throwable ignored) {}
             });
@@ -154,7 +172,7 @@ final class Earnings extends SQLiteOpenHelper {
         int[] hourlyPayments = new int[24];
         if (payer == null || payer.isEmpty()) {
             return new AnalyticsSnapshot(0, 0, 0, 0, 0, 0, 0L, hourlyCounts, hourlyPayments,
-                Collections.emptyList(), Collections.emptyList());
+                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
         }
         long now = System.currentTimeMillis();
         long since24h = now - 86_400_000L;
@@ -167,10 +185,10 @@ final class Earnings extends SQLiteOpenHelper {
         try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM receipts WHERE payer=? AND (status='finalized' OR (settled=1 AND status='pending'))", new String[]{payer})) {
             if (c.moveToFirst()) totalPayments = c.getInt(0);
         }
-        try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM receipts WHERE payer=? AND created_at>=? AND status NOT IN ('failed','expired')", new String[]{payer, Long.toString(since24h)})) {
+        try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM receipts WHERE payer=? AND created_at>=? AND status='finalized'", new String[]{payer, Long.toString(since24h)})) {
             if (c.moveToFirst()) payments24h = c.getInt(0);
         }
-        try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM events WHERE payer=? AND method='estimateTransactionFee'", new String[]{payer})) {
+        try (Cursor c = db.rawQuery("SELECT count FROM quote_totals WHERE payer=?", new String[]{payer})) {
             if (c.moveToFirst()) totalQuotes = c.getInt(0);
         }
         try (Cursor c = db.rawQuery("SELECT ts,method,ok,latency_ms FROM events WHERE payer=? AND ts>=?", new String[]{payer, Long.toString(since24h)})) {
@@ -181,7 +199,7 @@ final class Earnings extends SQLiteOpenHelper {
                 long lat = c.getLong(3);
                 totalRequests24h++;
                 if (ok) successRequests24h++;
-                boolean isQuote = "estimateTransactionFee".equals(method);
+                boolean isQuote = ok && "estimateTransactionFee".equals(method);
                 boolean isSign = "signTransaction".equals(method) || "signAndSendTransaction".equals(method);
                 if (isQuote) quotes24h++;
                 if (lat >= 0) {
@@ -197,15 +215,21 @@ final class Earnings extends SQLiteOpenHelper {
                     int bucket = 23 - (int) (ageMs / 3_600_000L);
                     if (bucket >= 0 && bucket < 24) {
                         hourlyCounts[bucket]++;
-                        if (isSign && ok) hourlyPayments[bucket]++;
+
                     }
                 }
             }
         }
         long avgLatencyMs = hotLatCount > 0 ? (hotLatSum / hotLatCount) : (allLatCount > 0 ? (allLatSum / allLatCount) : 0L);
 
+        try (Cursor c = db.rawQuery("SELECT created_at FROM receipts WHERE payer=? AND status='finalized' AND created_at>=?",new String[]{payer,Long.toString(since24h)})) {
+            while (c.moveToNext()) {
+                long age = now-c.getLong(0);
+                if (age>=0 && age<86_400_000L) hourlyPayments[23-(int)(age/3_600_000L)]++;
+            }
+        }
         List<EventRow> payments = new ArrayList<>();
-        try (Cursor c = db.rawQuery("SELECT rowid,signature,created_at,earned,status,settled FROM receipts WHERE payer=? ORDER BY created_at DESC, rowid DESC LIMIT 100", new String[]{payer})) {
+        try (Cursor c = db.rawQuery("SELECT rowid,signature,created_at,earned,status,settled,purpose FROM receipts WHERE payer=? ORDER BY created_at DESC, rowid DESC LIMIT 100", new String[]{payer})) {
             while (c.moveToNext()) {
                 long rowId = c.getLong(0);
                 String sig = c.getString(1);
@@ -215,12 +239,20 @@ final class Earnings extends SQLiteOpenHelper {
                 int settled = c.getInt(5);
                 if (st == null || st.isEmpty()) st = settled == 1 ? "finalized" : "pending";
                 boolean ok = "finalized".equals(st) || "pending".equals(st);
-                payments.add(new EventRow(rowId, createdAt, 0L, 0L, "payment", sig, formatNeiro(earnedRaw), st, ok, 0));
+                payments.add(new EventRow(rowId, createdAt, 0L, 0L, "payment", sig, formatNeiro(earnedRaw), st, ok, 0, c.getString(6)));
             }
         }
 
+        List<EventRow> events = recentEvents(db,payer,"");
+        List<EventRow> quotes = recentEvents(db,payer," AND method='estimateTransactionFee' AND ok=1");
+        return new AnalyticsSnapshot(totalPayments, payments24h, totalQuotes, quotes24h,
+            totalRequests24h, successRequests24h, avgLatencyMs, hourlyCounts, hourlyPayments,
+            payments, events, quotes);
+    }
+
+    private List<EventRow> recentEvents(SQLiteDatabase db, String payer, String filter) {
         List<EventRow> events = new ArrayList<>();
-        try (Cursor c = db.rawQuery("SELECT id,ts,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code FROM events WHERE payer=? ORDER BY id DESC LIMIT 150", new String[]{payer})) {
+        try (Cursor c = db.rawQuery("SELECT id,ts,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code,purpose FROM events WHERE payer=?" + filter + " ORDER BY id DESC LIMIT 150", new String[]{payer})) {
             while (c.moveToNext()) {
                 long id = c.getLong(0);
                 long ts = c.getLong(1);
@@ -231,13 +263,11 @@ final class Earnings extends SQLiteOpenHelper {
                 String feeRaw = c.getString(6);
                 long lamps = c.getLong(7);
                 int errCode = c.getInt(8);
-                events.add(new EventRow(id, ts, lat, lamps, method, sig, formatNeiro(feeRaw), ok ? "ok" : "error", ok, errCode));
+                events.add(new EventRow(id, ts, lat, lamps, method, sig, formatNeiro(feeRaw), ok ? "ok" : "error", ok, errCode, c.getString(9)));
             }
         }
 
-        return new AnalyticsSnapshot(totalPayments, payments24h, totalQuotes, quotes24h,
-            totalRequests24h, successRequests24h, avgLatencyMs, hourlyCounts, hourlyPayments,
-            payments, events);
+        return events;
     }
 
     private BigInteger total(SQLiteDatabase db, String payer) {
@@ -281,6 +311,40 @@ final class Earnings extends SQLiteOpenHelper {
         } finally { db.endTransaction(); }
     }
 
+    private void recoverPurposes(SQLiteDatabase db,String rpc,String payer,long now) throws Exception {
+        try (Cursor c=db.rawQuery("SELECT signature,recipient FROM receipts WHERE payer=? AND status='finalized' AND purpose='' AND next_check<=? ORDER BY created_at DESC LIMIT 3",new String[]{payer,Long.toString(now)})) {
+            if (c.getCount() > 0) Chain.checkMainnet(rpc);
+            while(c.moveToNext()){
+                String sig=c.getString(0),recipient=c.getString(1);
+                db.execSQL("UPDATE receipts SET next_check=? WHERE signature=?",new Object[]{now+3600000L,sig});
+                try {
+                    Object result=Chain.call(rpc,"getTransaction",new JSONArray().put(sig).put(new JSONObject()
+                        .put("commitment","finalized").put("encoding","base64").put("maxSupportedTransactionVersion",1)));
+                    if (!(result instanceof JSONObject tx) || tx.optJSONObject("meta") == null || !tx.getJSONObject("meta").isNull("err")) continue;
+                    JSONArray wire=tx.optJSONArray("transaction");
+                    if(wire==null || !"base64".equals(wire.optString(1)))continue;
+                    JSONObject info=details(wire.optString(0),recipient);
+                    if(info!=null && sig.equals(info.optString("signature")) && payer.equals(info.optString("payer")))
+                        db.execSQL("UPDATE receipts SET purpose=? WHERE signature=? AND payer=?",new Object[]{info.optString("purpose").isEmpty()?"No application instruction":info.getString("purpose"),sig,payer});
+                } catch(Exception ignored) { /* Retry historical lookup later. */ }
+            }
+        }
+    }
+
+    static String quoteMethod(JSONObject info, boolean success) {
+        if (info == null) return "unclassifiedEstimate";
+        if (info.optString("purpose").isEmpty()) return "configurationProbe";
+        return success ? "estimateTransactionFee" : "failedEstimate";
+    }
+
+    static JSONObject details(String wire,String recipient) {
+        if(wire.isEmpty())return null;
+        try {
+            String result=Engine.describeTransaction(wire,recipient);
+            return result==null?null:new JSONObject(result);
+        } catch(Exception e) { return null; }
+    }
+
     void sync(String rpc, String payer) throws Exception {
         long now = System.currentTimeMillis(); SQLiteDatabase db = getWritableDatabase();
         JSONArray sigs = new JSONArray();
@@ -293,7 +357,7 @@ final class Earnings extends SQLiteOpenHelper {
                 attempts.add(c.getInt(2));
             }
         }
-        if (sigs.length() == 0) return;
+        if (sigs.length() == 0) { recoverPurposes(db,rpc,payer,now); return; }
         Chain.checkMainnet(rpc);
         JSONArray statuses = ((JSONObject) Chain.call(rpc, "getSignatureStatuses", new JSONArray().put(sigs).put(new JSONObject().put("searchTransactionHistory", true)))).getJSONArray("value");
         for (int i = 0; i < sigs.length(); i++) {
@@ -307,7 +371,7 @@ final class Earnings extends SQLiteOpenHelper {
                     continue;
                 }
                 if (!status.isNull("err")) { settle(payer, signature, BigInteger.ZERO, "failed"); continue; }
-                Object tx = Chain.call(rpc, "getTransaction", new JSONArray().put(signature).put(new JSONObject().put("commitment", "finalized").put("encoding", "json").put("maxSupportedTransactionVersion", 0)));
+                Object tx = Chain.call(rpc, "getTransaction", new JSONArray().put(signature).put(new JSONObject().put("commitment", "finalized").put("encoding", "json").put("maxSupportedTransactionVersion", 1)));
                 if (tx instanceof JSONObject) {
                     JSONObject txObj = (JSONObject) tx;
                     BigInteger credit = received(txObj, signature, payer, recipients.get(i));

@@ -35,6 +35,7 @@ final class Engine {
     static native String run(Context context, String config, String rpc, String genesis, OperatorKey signer, byte[] key, String apiToken, String jupiterKey);
     static native String ownerTransfer(OperatorKey key, byte[] payer, String recipient, String blockhash, long amount, boolean token);
     static native String setupWire(byte[] payer, String blockhash, byte[] terms, byte[] signature, long rent, boolean writeRecord, boolean includeAta);
+    static native String describeTransaction(String wire, String feeRecipient);
     static native String feeAddress(byte[] payer);
     static native String transferDraft(String source, String destination, String blockhash, long amount, boolean token);
     static native String priceCheck(Context ctx);

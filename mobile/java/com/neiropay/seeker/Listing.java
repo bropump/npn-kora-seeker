@@ -59,17 +59,21 @@ final class Listing {
     }
     long sponsoredLimit;
     JSONObject livePolicy;
-    void prepare() throws Exception {
+    void prepare() throws Exception { prepare(null); }
+
+    JSONObject localConfig;
+    void prepare(JSONObject runningConfig) throws Exception {
         Chain.checkMainnet(rpc);
-        Future<JSONObject> cfgFuture = Chain.IO.submit(() -> Rpc.call("getConfig", token, 6000));
+        Future<JSONObject> cfgFuture = runningConfig == null ? Chain.IO.submit(() -> Rpc.call("getConfig", token, 6000)) : null;
         JSONObject id, cfg;
         try {
             id = Rpc.call("getPayerSigner", token, 6000);
-            cfg = Chain.await(cfgFuture);
+            cfg = cfgFuture == null ? runningConfig : Chain.await(cfgFuture);
         } finally {
-            cfgFuture.cancel(false);
+            if (cfgFuture != null) cfgFuture.cancel(false);
         }
         require(payer.equals(id.optString("signer_address")), "Active operator changed");
+        localConfig = cfg;
         JSONObject v = cfg.getJSONObject("validation_config");
         sponsoredLimit = v.getLong("max_allowed_lamports"); livePolicy = v;
         String managed = Relay.publicUrl("https://seeker.neiropay.com", address);

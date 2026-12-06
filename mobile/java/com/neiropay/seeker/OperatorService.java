@@ -1,5 +1,7 @@
 package com.neiropay.seeker;
 
+import org.json.JSONObject;
+
 import android.app.*;
 import android.content.*;
 import android.os.*;
@@ -68,13 +70,20 @@ public class OperatorService extends Service {
             relay = new Relay(this, relayOrigin, operatorKey, peerToken, tls.backend, listed, this::relayStatus, this::prewarmHotCaches);
         } else { relay.setPayments(listed); relay.policyVerified = true; }
     }
+    // Only the single membership executor accesses this cache. Settings changes restart Kora.
+    private PeerTls configPeer;
+    private JSONObject localConfig;
     private void syncMembership() {
         try {
             if (stopping || tls == null || relayOrigin.isEmpty()) return;
             if (!managedRelay() && !"Connected".equals(connectedState)) { writeMembership("Connecting your URL…"); return; }
             String key = MainActivity.base58(operatorKey.address), url = Relay.publicUrl(relayOrigin, operatorKey.address);
             Listing entry = new Listing(this, sessionRpc, url, peerToken, key);
-            entry.prepare();
+            PeerTls currentPeer = tls;
+            entry.prepare(currentPeer == configPeer ? localConfig : null);
+            if (tls != currentPeer || currentPeer == null) return;
+            configPeer = currentPeer;
+            localConfig = entry.localConfig;
             if (stopping || !url.equals(Relay.publicUrl(relayOrigin, operatorKey.address))) return;
             if (entry.unchanged && managedRelay() && !ManagedRpc.URL.equals(sessionRpc)) ManagedRpc.ensureRelayEnrollment();
             updateRelay(entry.unchanged);

@@ -127,7 +127,7 @@ final class Relay implements AutoCloseable {
                                     poolSlots.release();
                                     JSONObject denied = new JSONObject().put("jsonrpc", "2.0").put("id", body.opt("id")).put("error", new JSONObject().put("code", -32601).put("message", "Operator has not enabled public sponsorship"));
                                     w.sendText(new JSONObject().put("type", "reply").put("ticket", ticket).put("body", denied).toString());
-                                    earnings.logEventAsync(payer, method, false, 0L, "", "", 0L, -32601);
+                                    earnings.logEventAsync(payer, method, false, 0L, "", "", 0L, -32601, "");
                                     return;
                                 }
                                 pool.execute(() -> {
@@ -160,14 +160,30 @@ final class Relay implements AutoCloseable {
                                             JSONObject res = reply.optJSONObject("result");
                                             if (res != null) {
                                                 if ("estimateTransactionFee".equals(method)) {
-                                                    feeNeiroRaw = res.optString("fee_in_token", "");
+                                                    JSONObject params = body.optJSONObject("params");
+                                                    if (params != null && Chain.NEIRO.equals(params.optString("fee_token")))
+                                                        feeNeiroRaw = res.optString("fee_in_token", "");
                                                     feeLamports = res.optLong("fee_in_lamports", 0L);
                                                 } else if ("signTransaction".equals(method) || "signAndSendTransaction".equals(method)) {
                                                     sig = res.optString("signature", "");
                                                 }
                                             }
                                         }
-                                        earnings.logEventAsync(payer, method, ok, latencyMs, sig, feeNeiroRaw, feeLamports, errCode);
+                                        String eventMethod = method, purpose = "";
+                                        boolean quote = method.equals("estimateTransactionFee");
+                                        if (quote || (ok && method.startsWith("sign"))) {
+                                            JSONObject params=body.optJSONObject("params");
+                                            JSONObject result=reply.optJSONObject("result");
+                                            String wire=params==null?"":params.optString("transaction");
+                                            if (!quote && result!=null) wire=result.optString("signed_transaction",wire);
+                                            JSONObject info=Earnings.details(wire,payer);
+                                            if (info!=null) {
+                                                purpose=info.optString("purpose");
+                                                if (!quote && sig.isEmpty()) sig=info.optString("signature");
+                                            }
+                                            if (quote) eventMethod = Earnings.quoteMethod(info, ok);
+                                        }
+                                        earnings.logEventAsync(payer, eventMethod, ok, latencyMs, sig, feeNeiroRaw, feeLamports, errCode,purpose);
                                     } catch (Exception ignored) {} finally { poolSlots.release(); }
                                 });
                             } else throw new IllegalArgumentException();

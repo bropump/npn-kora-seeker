@@ -72,6 +72,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
@@ -307,13 +308,16 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
         }
     }
 
+    val appBarScroll = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
+            .nestedScroll(appBarScroll.nestedScrollConnection)
             .imePadding(),
         containerColor = MaterialTheme.colorScheme.background,
         topBar = {
             TopAppBar(
+                scrollBehavior = appBarScroll,
                 colors = TopAppBarDefaults.topAppBarColors(
                     containerColor = MaterialTheme.colorScheme.background,
                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainerLow
@@ -323,34 +327,12 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
-                            modifier = Modifier.size(38.dp)
-                        ) {
-                            Image(
-                                painter = painterResource(R.drawable.neiro_coin),
-                                contentDescription = "NPN Kora",
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(2.dp)
-                                    .clip(CircleShape)
-                            )
+                        if (state.selectedTab == 0) {
+                            Image(painterResource(R.drawable.neiro_coin), contentDescription = null,
+                                modifier = Modifier.size(26.dp).clip(CircleShape))
                         }
-                        Column {
-                            Text(
-                                text = "NPN Kora",
-                                style = MaterialTheme.typography.titleLarge,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1
-                            )
-                            Text(
-                                text = "Neiro Payment Network",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
+                        Text(listOf("NPN Kora", "Activity", "Wallet", "Settings")[state.selectedTab],
+                            style = MaterialTheme.typography.titleLarge, maxLines = 1)
                     }
                 }
             )

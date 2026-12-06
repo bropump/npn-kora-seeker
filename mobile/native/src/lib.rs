@@ -1,3 +1,4 @@
+mod activity;
 mod managed_rpc;
 mod swap;
 mod listing;

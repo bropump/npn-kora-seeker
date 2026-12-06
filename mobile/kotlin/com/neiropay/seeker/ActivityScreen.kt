@@ -90,7 +90,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
             1 -> snap.payments.mapIndexed { idx, row ->
                 ActivityEntry("p-${row.signature}-$idx", ActivityKind.Payment, row)
             }
-            2 -> snap.events.filter { it.method == "estimateTransactionFee" }.map { row ->
+            2 -> snap.quotes.map { row ->
                 ActivityEntry("q-${row.id}", ActivityKind.Quote, row)
             }
             3 -> snap.events.map { row ->
@@ -104,7 +104,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                     merged.add(ActivityEntry("p-${row.signature}-$idx", ActivityKind.Payment, row))
                 }
                 snap.events.forEach { row ->
-                    if (row.signature.isNotEmpty() && paymentSigs.contains(row.signature)) return@forEach
+                    if (row.method in setOf("configurationProbe", "legacyEstimate") || (row.signature.isNotEmpty() && paymentSigs.contains(row.signature))) return@forEach
                     val kind = if (row.method == "estimateTransactionFee") ActivityKind.Quote else ActivityKind.Call
                     merged.add(ActivityEntry("e-${row.id}", kind, row))
                 }
@@ -139,7 +139,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                     containerColor = npn.neiroTileContainer,
                     label = "Payments",
                     value = totalPayments.toString(),
-                    subLabel = if (payments24h > 0) "+$payments24h today" else "Finalized",
+                    subLabel = if (payments24h > 0) "+$payments24h in 24h" else "Finalized",
                     icon = {
                         Box(
                             modifier = Modifier
@@ -165,7 +165,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                     containerColor = npn.solTileContainer,
                     label = "Quotes",
                     value = totalQuotes.toString(),
-                    subLabel = if (quotes24h > 0) "+$quotes24h today" else "Fee checks",
+                    subLabel = if (quotes24h > 0) "+$quotes24h in 24h" else "Fee checks",
                     icon = {
                         Box(
                             modifier = Modifier
@@ -583,14 +583,8 @@ private fun ActivityRowCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 val title = when (entry.kind) {
-                    ActivityKind.Payment -> {
-                        if (row.feeNeiro.isNotBlank() && row.feeNeiro != "0") "+${row.feeNeiro} NEIRO"
-                        else "Payment"
-                    }
-                    ActivityKind.Quote -> {
-                        if (row.ok && row.feeNeiro.isNotBlank()) "${row.feeNeiro} NEIRO"
-                        else "Fee quote"
-                    }
+                    ActivityKind.Payment -> row.purpose.ifBlank { "Payment · details unavailable" }
+                    ActivityKind.Quote -> row.purpose.ifBlank { "Transaction quote" }
                     ActivityKind.Call -> friendlyMethod(row.method)
                 }
 
@@ -599,21 +593,23 @@ private fun ActivityRowCard(
                     style = MaterialTheme.typography.titleSmall.tabular(),
                     fontWeight = FontWeight.SemiBold,
                     color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
+                    maxLines = 3,
                     overflow = TextOverflow.Ellipsis
                 )
 
                 val timeStr = relativeTime(row.timestampMs)
                 val subtitle = when (entry.kind) {
                     ActivityKind.Payment -> buildString {
-                        if (hasSig) append(shortSig(row.signature))
+                        if (row.status == "finalized") append("Earned ${row.feeNeiro} NEIRO")
+                        else if (hasSig) append(shortSig(row.signature))
                         if (timeStr.isNotEmpty()) {
                             if (isNotEmpty()) append(" · ")
                             append(timeStr)
                         }
                     }
                     ActivityKind.Quote -> buildString {
-                        if (row.feeLamports > 0L) append("${row.feeLamports} lamports")
+                        if (row.feeNeiro.isNotBlank()) append("Quoted fee ${row.feeNeiro} NEIRO")
+                        else if (row.ok) append("Quoted fee ${TransferQuote.units(row.feeLamports, 9)} SOL")
                         else if (!row.ok && row.errorCode != 0) append("Err ${row.errorCode}")
                         if (timeStr.isNotEmpty()) {
                             if (isNotEmpty()) append(" · ")
@@ -742,7 +738,10 @@ private fun friendlyMethod(method: String): String = when (method) {
     "signTransaction" -> "Co-sign"
     "signAndSendTransaction" -> "Sign & send"
     "getBlockhash" -> "Blockhash"
-    "getConfig" -> "Config"
+    "configurationProbe" -> "Configuration test"
+    "legacyEstimate", "unclassifiedEstimate" -> "Unclassified estimate"
+    "failedEstimate" -> "Failed estimate"
+    "getConfig" -> "Configuration lookup"
     "getPayerSigner" -> "Payer signer"
     "getSupportedTokens" -> "Supported tokens"
     "getVersion" -> "Version"
