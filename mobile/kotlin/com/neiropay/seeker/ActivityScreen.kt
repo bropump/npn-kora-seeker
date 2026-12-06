@@ -642,7 +642,7 @@ private fun PaymentStatusPill(status: String) {
 private fun shortSig(sig: String): String =
     if (sig.length <= 14) sig else "${sig.take(6)}…${sig.takeLast(6)}"
 
-private fun relativeTime(tsMs: Long): String {
+internal fun relativeTime(tsMs: Long): String {
     if (tsMs <= 0L) return ""
     val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0L)
     return when {

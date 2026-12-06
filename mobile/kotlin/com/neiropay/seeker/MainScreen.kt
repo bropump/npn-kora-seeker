@@ -303,7 +303,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
             state.selectedTab = 3
             callbacks.onTabSelected(3)
             delay(80)
-            val targetIdx = if (state.customToml.isNotBlank()) 3 else 2
+            val targetIdx = if (state.customToml.isNotBlank()) 4 else 3
             settingsListState.animateScrollToItem(targetIdx)
         }
     }
@@ -408,6 +408,10 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                         state.selectedTab = 2
                         callbacks.onTabSelected(2)
                     },
+                    onOpenActivity = {
+                        state.selectedTab = 1
+                        callbacks.onTabSelected(1)
+                    },
                     onJumpToNetworkSettings = { state.focusRpcNonce++ }
                 )
                 1 -> ActivityTab(state = state, callbacks = callbacks)
@@ -471,12 +475,10 @@ private fun NodeTab(
     state: MainScreenState,
     callbacks: MainScreenCallbacks,
     onOpenWallet: () -> Unit,
+    onOpenActivity: () -> Unit,
     onJumpToNetworkSettings: () -> Unit
 ) {
     val npn = LocalNpnColors.current
-    var copiedUrl by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
-
     PullToRefreshBox(
         isRefreshing = state.refreshingBalances,
         onRefresh = callbacks::onRefreshBalances,
@@ -505,54 +507,67 @@ private fun NodeTab(
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (state.isTransitioning) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = npn.heroAccent
-                            )
-                        }
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("SOLANA MAINNET", style = MaterialTheme.typography.labelSmall, color = npn.heroSubtext)
                         Text(
-                            text = "SOLANA MAINNET",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = npn.heroSubtext
+                            text = state.statusHeadline,
+                            style = MaterialTheme.typography.headlineSmall,
+                            color = npn.onHeroContainer,
+                            maxLines = 1,
+                            softWrap = false,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.semantics {
+                                heading()
+                                liveRegion = LiveRegionMode.Polite
+                            }
                         )
-                    }
-
-                    Surface(
-                        shape = CircleShape,
-                        color = npn.heroAccent.copy(alpha = 0.18f),
-                        contentColor = npn.heroAccent
-                    ) {
                         Text(
                             text = state.pricingBadge(),
                             style = MaterialTheme.typography.labelMedium.tabular(),
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                            color = npn.heroAccent,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
+                    OperatorPowerButton(state, callbacks)
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = state.statusHeadline,
-                        style = MaterialTheme.typography.displaySmall,
-                        color = npn.onHeroContainer,
-                        modifier = Modifier.semantics {
-                            heading()
-                            liveRegion = LiveRegionMode.Polite
-                        }
-                    )
+                Row(
+                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    var truncated by remember(state.statusSubtitle) { mutableStateOf(false) }
+                    var showDetail by remember { mutableStateOf(false) }
                     Text(
                         text = state.statusSubtitle,
                         style = MaterialTheme.typography.bodyMedium,
-                        color = npn.heroSubtext
+                        color = npn.heroSubtext,
+                        modifier = Modifier.weight(1f).clickable(enabled = truncated) { showDetail = true },
+                        minLines = 2,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        onTextLayout = { truncated = it.hasVisualOverflow }
                     )
+                    if (showDetail) {
+                        AlertDialog(
+                            onDismissRequest = { showDetail = false },
+                            title = { Text(state.statusHeadline) },
+                            text = { Text(state.statusSubtitle) },
+                            confirmButton = { TextButton(onClick = { showDetail = false }) { Text("Close") } }
+                        )
+                    }
+                    if (state.setupActionLabel.isNotEmpty()) {
+                        Button(
+                            onClick = callbacks::onSetupAction,
+                            colors = ButtonDefaults.buttonColors(containerColor = npn.heroAccent, contentColor = npn.onHeroAccent),
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text(state.setupActionLabel, maxLines = 1, style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
                 }
 
                 if (state.isCustomPackage) {
@@ -564,86 +579,6 @@ private fun NodeTab(
                     }
                 }
 
-                // Primary & Secondary CTAs
-                if (state.setupActionLabel.isNotEmpty()) {
-                    Button(
-                        onClick = callbacks::onSetupAction,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = npn.heroAccent,
-                            contentColor = npn.onHeroAccent
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 54.dp)
-                    ) {
-                        Text(
-                            text = state.setupActionLabel,
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-
-                if (!state.isActive) {
-                    Button(
-                        onClick = callbacks::onStartNode,
-                        enabled = state.startEnabled,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = npn.heroAccent,
-                            contentColor = npn.onHeroAccent,
-                            disabledContainerColor = npn.heroGlass,
-                            disabledContentColor = npn.heroSubtext
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 54.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ms_play_arrow),
-                            contentDescription = null,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Start operator",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                } else {
-                    Surface(
-                        onClick = callbacks::onStopNode,
-                        enabled = state.stopEnabled,
-                        shape = CircleShape,
-                        color = npn.heroGlass,
-                        contentColor = npn.onHeroContainer,
-                        border = BorderStroke(1.dp, npn.heroGlassBorder),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 50.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
-                            horizontalArrangement = Arrangement.Center,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ms_stop),
-                                contentDescription = null,
-                                tint = if (state.stopEnabled) npn.onHeroContainer else npn.heroSubtext.copy(alpha = 0.5f),
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = "Stop operator",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = if (state.stopEnabled) npn.onHeroContainer else npn.heroSubtext.copy(alpha = 0.5f)
-                            )
-                        }
-                    }
-                }
             }
         }
 
@@ -765,144 +700,230 @@ private fun NodeTab(
             )
         }
 
-        // 4. Google Wallet-style 4-Action Quick Grid
-        QuickActionsRow(
-            walletCreated = state.walletCreated,
-            onFund = callbacks::onFundSol,
-            onWithdraw = callbacks::onWithdraw,
-            onSwap = callbacks::onOpenSwap,
-            onReceive = callbacks::onOpenDepositQr
-        )
+        NodeActivitySummary(state, onOpenActivity)
 
-        // 5. Google Play-style Network Listing Card
+        if (state.walletCreated) {
+            QuickActionsRow(
+                walletCreated = state.walletCreated,
+                onFund = callbacks::onFundSol,
+                onWithdraw = callbacks::onWithdraw,
+                onSwap = callbacks::onOpenSwap,
+                onReceive = callbacks::onOpenDepositQr
+            )
+        }
+
+        Spacer(Modifier.height(6.dp))
+        }
+    }
+}
+
+@Composable
+private fun OperatorPowerButton(state: MainScreenState, callbacks: MainScreenCallbacks) {
+    val npn = LocalNpnColors.current
+    val enabled = if (state.isActive) state.stopEnabled else state.startEnabled
+    val label = if (state.isActive) "Stop operator" else "Start operator"
+    val live = state.isRunningLive
+    Box(
+        modifier = Modifier.size(88.dp).background(npn.heroGlass, CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
         Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow
+            onClick = if (state.isActive) callbacks::onStopNode else callbacks::onStartNode,
+            enabled = enabled,
+            modifier = Modifier.size(74.dp),
+            shape = CircleShape,
+            color = if (live) npn.heroAccent else npn.heroGlass,
+            contentColor = if (live) npn.onHeroAccent else npn.onHeroContainer,
+            border = BorderStroke(1.dp, if (enabled) npn.heroAccent else npn.heroGlassBorder)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Your listing",
-                        style = MaterialTheme.typography.titleMedium,
-                        modifier = Modifier.semantics { heading() }
-                    )
-                    ListingStatusChip(badge = state.listingBadge)
-                }
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    painter = painterResource(R.drawable.ms_power_settings_new),
+                    contentDescription = label,
+                    modifier = Modifier.size(36.dp)
+                )
+            }
+        }
+        if (state.isTransitioning) {
+            CircularProgressIndicator(modifier = Modifier.size(86.dp), color = npn.heroAccent, strokeWidth = 2.dp)
+        }
+    }
+}
 
-                if (state.showListingUrl && state.listingUrl.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
+@Composable
+private fun NodeActivitySummary(state: MainScreenState, onOpenActivity: () -> Unit) {
+    val snapshot = state.analyticsSnapshot
+    val latestQuote = snapshot?.quotes?.firstOrNull()
+    val latestPayment = snapshot?.payments?.firstOrNull()
+    val waiting = snapshot == null && state.payerAddress.isNotBlank()
+    Surface(shape = RoundedCornerShape(24.dp), color = MaterialTheme.colorScheme.surfaceContainerLow) {
+        Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Recent activity", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                TextButton(onClick = onOpenActivity) { Text("View activity") }
+            }
+            LatestActivityRow(
+                "Latest quote", latestQuote,
+                latestQuote?.let { if (it.feeNeiro.isNotBlank()) "${it.feeNeiro} NEIRO quoted" else "${TransferQuote.units(it.feeLamports, 9)} SOL quoted" },
+                if (waiting) "Loading…" else "No quotes yet"
+            )
+            HorizontalDivider()
+            LatestActivityRow(
+                "Latest payment", latestPayment,
+                latestPayment?.let { if (it.status == "finalized") "${it.feeNeiro} NEIRO earned" else it.status.replaceFirstChar { c -> c.uppercase() } },
+                if (waiting) "Loading…" else "No payments yet"
+            )
+        }
+    }
+}
+
+@Composable
+private fun LatestActivityRow(label: String, row: Earnings.EventRow?, amount: String?, empty: String) {
+    Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, modifier = Modifier.weight(1f), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (row != null) Text(relativeTime(row.timestampMs), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Text(row?.purpose?.ifBlank { amount.orEmpty() } ?: empty, style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (!amount.isNullOrEmpty() && !row?.purpose.isNullOrBlank()) {
+            Text(amount, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun NetworkListing(state: MainScreenState, callbacks: MainScreenCallbacks) {
+    val npn = LocalNpnColors.current
+    var copiedUrl by remember(state.listingUrl) { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    Surface(
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Your listing",
+                    style = MaterialTheme.typography.titleMedium,
+                    modifier = Modifier.semantics { heading() }
+                )
+                ListingStatusChip(badge = state.listingBadge)
+            }
+
+            if (state.showListingUrl && state.listingUrl.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            SelectionContainer(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = state.listingUrl,
-                                    style = MaterialTheme.typography.bodySmall.mono(),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                            Surface(
-                                onClick = {
-                                    callbacks.onCopyUrl()
-                                    copiedUrl = true
-                                    scope.launch {
-                                        delay(2000)
-                                        copiedUrl = false
-                                    }
-                                },
-                                shape = CircleShape,
-                                color = if (copiedUrl) npn.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                                modifier = Modifier.size(38.dp)
-                            ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        painter = painterResource(if (copiedUrl) R.drawable.ms_check else R.drawable.ms_content_copy),
-                                        contentDescription = if (copiedUrl) "Copied URL" else "Copy URL",
-                                        tint = if (copiedUrl) npn.successText else MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.size(18.dp)
-                                    )
+                        SelectionContainer(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = state.listingUrl,
+                                style = MaterialTheme.typography.bodySmall.mono(),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        Surface(
+                            onClick = {
+                                callbacks.onCopyUrl()
+                                copiedUrl = true
+                                scope.launch {
+                                    delay(2000)
+                                    copiedUrl = false
                                 }
+                            },
+                            shape = CircleShape,
+                            color = if (copiedUrl) npn.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    painter = painterResource(if (copiedUrl) R.drawable.ms_check else R.drawable.ms_content_copy),
+                                    contentDescription = if (copiedUrl) "Copied URL" else "Copy URL",
+                                    tint = if (copiedUrl) npn.successText else MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
                             }
                         }
                     }
-                } else {
-                    Text(
-                        text = state.listingStatusText,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
                 }
+            } else {
+                Text(
+                    text = state.listingStatusText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-                if (state.showReceiptButton || state.canLeave) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        if (state.showReceiptButton) {
-                            FilledTonalButton(
-                                onClick = callbacks::onOpenReceipt,
-                                shape = CircleShape,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    contentColor = MaterialTheme.colorScheme.onSurface
-                                ),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ms_receipt_long),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = state.receiptButtonLabel,
-                                    maxLines = 1
-                                )
-                            }
+            if (state.showReceiptButton || state.canLeave) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    if (state.showReceiptButton) {
+                        FilledTonalButton(
+                            onClick = callbacks::onOpenReceipt,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                contentColor = MaterialTheme.colorScheme.onSurface
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ms_receipt_long),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = state.receiptButtonLabel,
+                                maxLines = 1
+                            )
                         }
-                        if (state.canLeave) {
-                            FilledTonalButton(
-                                onClick = callbacks::onLeaveNetwork,
-                                shape = CircleShape,
-                                colors = ButtonDefaults.filledTonalButtonColors(
-                                    containerColor = MaterialTheme.colorScheme.errorContainer,
-                                    contentColor = MaterialTheme.colorScheme.onErrorContainer
-                                ),
-                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-                                modifier = Modifier.weight(1f)
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ms_logout),
-                                    contentDescription = null,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text("Leave", maxLines = 1)
-                            }
+                    }
+                    if (state.canLeave) {
+                        FilledTonalButton(
+                            onClick = callbacks::onLeaveNetwork,
+                            shape = CircleShape,
+                            colors = ButtonDefaults.filledTonalButtonColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer,
+                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ms_logout),
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text("Leave network")
                         }
                     }
                 }
             }
-        }
-
-        Spacer(Modifier.height(6.dp))
         }
     }
 }
@@ -1287,6 +1308,10 @@ private fun SettingsTab(
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        item(key = "network-listing") {
+            NetworkListing(state, callbacks)
+        }
+
         // Optional Custom TOML active banner
         if (!formEnabled) {
             item(key = "custom-toml-banner") {

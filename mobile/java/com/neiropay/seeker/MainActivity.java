@@ -211,7 +211,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 }
             }
             @Override public void onTabSelected(int index) {
-                if (index == 1) refreshActivity(false);
+                if (index == 0 || index == 1) refreshActivity(false);
             }
             @Override public void onRefreshActivity() {
                 refreshActivity(true);
@@ -446,6 +446,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private void refreshActivity(boolean syncChain) {
         String pub = operatorInfo().optString("payer");
         if (pub.isEmpty()) {
+            uiState.setAnalyticsSnapshot(null);
             uiState.setRefreshingActivity(false);
             return;
         }
@@ -462,7 +463,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             } catch (Exception ignored) {}
             final Earnings.AnalyticsSnapshot result = snap;
             ui.post(() -> {
-                if (isDestroyed()) return;
+                if (isDestroyed() || !pub.equals(operatorInfo().optString("payer"))) return;
                 uiState.setRefreshingActivity(false);
                 if (result != null) uiState.setAnalyticsSnapshot(result);
             });
@@ -870,14 +871,14 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         boolean startupFailed = f.startsWith("Startup failed");
 
                         String headline = stopping ? "Stopping…"
-                            : !ok ? (waiting ? "Starting…" : runningService ? "Checking operator…" : startupFailed ? "Unable to start" : showUrl ? "Listed · Offline" : "Stopped")
+                            : !ok ? (waiting ? "Starting…" : runningService ? "Checking…" : startupFailed ? "Unable to start" : showUrl ? "Offline" : "Stopped")
                             : listed ? (connected ? "Running" : link.equals("Reconnecting") ? "Reconnecting…" : "Connecting…")
-                            : pending ? "Listing submitted"
-                            : joined ? "Listing finalized"
+                            : pending ? "Submitted"
+                            : joined ? "Listed"
                             : needsSol ? "Needs SOL"
-                            : repair ? "NEIRO account needed"
-                            : ready ? "Ready for setup"
-                            : "Checking setup…";
+                            : repair ? "Setup needed"
+                            : ready ? "Setup needed"
+                            : "Checking…";
 
                         String hint = stopping ? "Disconnecting."
                             : !ok ? (waiting ? "Connecting to mainnet." : runningService ? "Waiting for Kora." : startupFailed ? f : showUrl ? "Start to serve payments." : "Start to go online.")
@@ -913,7 +914,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         setupNeedsSol = needsSol;
                         uiState.setSetupActionNeedsSol(needsSol);
                         boolean showSetup = ok && !pending && !joined && (needsSol || ready);
-                        uiState.setSetupActionLabel(showSetup ? (needsSol ? "Fund SOL" : repair ? "Set up NEIRO account" : "Finish setup") : "");
+                        uiState.setSetupActionLabel(showSetup ? (needsSol ? "Fund SOL" : repair ? "Set up NEIRO" : "Finish setup") : "");
 
                         if (resumed && ok && ready && !pending && !joined && autoSetup && !isFinishing()) {
                             autoSetup = false;

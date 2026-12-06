@@ -57,8 +57,8 @@ Options:
                             BuildConfig.DEFAULT_RPC_URL.
   --official-signer <hex>   Bake expected official 64-char SHA-256 cert digest into
                             BuildConfig.OFFICIAL_SIGNER_SHA256 (official releases).
-  --version-code <int>      Override Android versionCode (default: 23).
-  --version-name <str>      Override Android versionName (default: 0.21.2).
+  --version-code <int>      Override Android versionCode (default: 25).
+  --version-name <str>      Override Android versionName (default: 0.22.1).
   --output <path>           Output APK path (default: mobile/build/NPN-Kora-Seeker.apk).
   --skip-native             Skip Rust native build and reuse existing libneiro_seeker.so.
   --install                 Install signed APK onto a connected Seeker via adb install -r.
