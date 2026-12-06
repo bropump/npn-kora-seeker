@@ -7,6 +7,21 @@ preview_urls = false
 routes = []
 [vars]
 APP_SIGNER_SHA256 = "REPLACE_WITH_YOUR_RELEASE_CERTIFICATE_SHA256"
+# Set to "true" to allow community-signed builds on genuine locked Solana Seeker hardware
+# (enforces lower unlisted/listed quotas and strict tx fee-payer binding). Flipping back
+# to "false" immediately rejects cached community device keys with 401.
+ALLOW_COMMUNITY_BUILDS = "false"
+# Optional: reject official builds older than this Android versionCode
+# MIN_APP_VERSION_CODE = "20"
+# Optional: override hostname for self-hosted gateway deployments
+# GATEWAY_HOST = "rpc.neiropay.app"
+# Optional: per-device daily RPC quotas (defaults: 25000 official listed, 10000 community listed)
+# Additional overrides supported: OFFICIAL_RPM (180), OFFICIAL_HOURLY_LIMIT (3000),
+# OFFICIAL_UNLISTED_RPM (60), OFFICIAL_UNLISTED_DAILY_LIMIT (500), OFFICIAL_HEAVY_RPM (30),
+# COMMUNITY_RPM (120), COMMUNITY_HOURLY_LIMIT (1500), COMMUNITY_UNLISTED_RPM (20),
+# COMMUNITY_UNLISTED_DAILY_LIMIT (200), COMMUNITY_HEAVY_RPM (15).
+# OFFICIAL_DAILY_LIMIT = "25000"
+# COMMUNITY_DAILY_LIMIT = "10000"
 [[durable_objects.bindings]]
 name = "DEVICES"
 class_name = "Device"
@@ -26,3 +41,9 @@ simple = { limit = 600, period = 60 }
 name = "REGISTRY_LIMIT"
 namespace_id = "4"
 simple = { limit = 180, period = 60 }
+
+# Optional: tighter IP rate limit applied to /challenge and unlisted bootstrap RPC traffic
+# [[ratelimits]]
+# name = "UNLISTED_TRAFFIC"
+# namespace_id = "5"
+# simple = { limit = 60, period = 60 }

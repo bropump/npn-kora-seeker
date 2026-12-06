@@ -1,0 +1,12 @@
+<resources>
+    <style name="NpnApp" parent="Theme.Material3Expressive.Dark.NoActionBar">
+        <item name="colorPrimary">#8EDBA8</item>
+        <item name="colorOnPrimary">#06291A</item>
+        <item name="colorSecondaryContainer">#1E382C</item>
+        <item name="colorSurface">#0D1411</item>
+        <item name="colorOnSurface">#E3EFE7</item>
+        <item name="android:windowBackground">#0D1411</item>
+        <item name="android:windowLightStatusBar">false</item>
+        <item name="android:windowLightNavigationBar">false</item>
+    </style>
+</resources>

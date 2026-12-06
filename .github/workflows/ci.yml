@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  relay-and-gateway-tests:
+    name: Relay & Gateway Tests (Node 24)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Test Cloudflare relay membership & admission
+        run: node --test relay/cloudflare/membership.test.mjs
+
+      - name: Install gateway dependencies
+        working-directory: relay/gateway
+        run: npm ci
+
+      - name: Test Managed RPC gateway attestation & policy
+        working-directory: relay/gateway
+        run: npm test
+
+  shell-scripts-sanity:
+    name: Shell Script Syntax & ShellCheck
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check bash syntax
+        run: |
+          bash -n mobile/build-native.sh
+          bash -n mobile/package.sh
+          bash -n scripts/build-apk.sh
+
+      - name: Run ShellCheck
+        run: |
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            sudo apt-get update && sudo apt-get install -y shellcheck
+          fi
+          shellcheck --severity=warning mobile/build-native.sh mobile/package.sh scripts/build-apk.sh

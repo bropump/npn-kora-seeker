@@ -1,6 +1,31 @@
 import {readRecord, recordAddress} from './record.mjs';
 
 const MAINNET = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
+const MAX_REGISTRY_BYTES = 65536;
+
+async function readBoundedText(response) {
+  const reader = response.body?.getReader();
+  if (!reader) return response.text();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    total += value.length;
+    if (total > MAX_REGISTRY_BYTES) {
+      await reader.cancel();
+      throw Error('Registry response too large');
+    }
+    chunks.push(value);
+  }
+  const combined = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) {
+    combined.set(chunk, offset);
+    offset += chunk.length;
+  }
+  return new TextDecoder('utf-8').decode(combined);
+}
 
 async function rpcCall(rpc,method,params,rpcFetch) {
   const response = await rpcFetch(rpc, {
@@ -14,7 +39,7 @@ async function rpcCall(rpc,method,params,rpcFetch) {
     console.warn('Registry HTTP status', response.status);
     throw Error('Registry unavailable');
   }
-  const reply = await response.json();
+  const reply = JSON.parse(await readBoundedText(response));
   if (reply.error) console.warn('Registry RPC error', Number(reply.error.code));
   if (reply.error || reply.id !== 1 || !Object.hasOwn(reply,'result')) throw Error('Incomplete registry response');
   return reply.result;

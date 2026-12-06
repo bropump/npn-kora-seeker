@@ -2,7 +2,7 @@ import {DurableObject} from "cloudflare:workers";
 const registryInterval=60000, registryRetry=30000, maxUnverifiedIdle=300000;
 const enc=new TextEncoder(), base58="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const methods=new Set(["signTransaction","signAndSendTransaction","getVersion","getConfig","getPayerSigner","getBlockhash","getSupportedTokens","estimateTransactionFee","liveness"]);
-const response=(body,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store","access-control-allow-origin":"*"}});
+const response=(body,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store","access-control-allow-origin":"*","x-content-type-options":"nosniff","strict-transport-security":"max-age=31536000; includeSubDomains"}});
 function route(host){
   const m=/^op-([a-z2-7]{52})\.neiropay\.com$/.exec(host);if(!m)return;
   let acc=0,bits=0;const key=[];

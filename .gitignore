@@ -10,7 +10,11 @@
 *.pem
 *.key
 *.pass
+*.pk8
+*.jceks
 key.properties
+signing.properties
+mobile/signing.properties
 secrets.properties
 local.properties
 google-services.json
@@ -21,12 +25,17 @@ operator-info.json
 peer.txt
 peer.pem
 # Build and local development artifacts
-/kora/
+/kora
+kora/
 .gradle/
+mobile/.gradle/
 .kotlin/
+mobile/.kotlin/
 .idea/
 build/
+mobile/build/
 target/
+mobile/native/target/
 node_modules/
 *.apk
 *.aab

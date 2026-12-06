@@ -1,49 +1,139 @@
 # NPN Kora for Seeker
 
-Android mainnet Kora operator for the Neiro Payment Network. The handset runs Kora natively, uses Android Keystore for unattended operator signatures, and exposes authenticated Kora requests through an outbound Cloudflare tunnel. The Join, receipt and wallet layouts, tab bar and single-choice segmented controls use Jetpack Compose Material 3. Form fields use Material Components for Android. The navigation and action icons are Google Material Symbols Rounded. The included Quickstart covers funding, listing, operation and withdrawals.
+Android mainnet Kora operator for the Neiro Payment Network. The handset runs Kora natively, uses Android Keystore (StrongBox / TEE) for unattended operator signatures, and exposes authenticated Kora requests through an outbound Cloudflare tunnel. All screens use Jetpack Compose Material 3 Expressive with automatic Light and OLED-friendly Dark themes, Google Material Symbols Rounded icons, and an included Quickstart covering funding, listing, operation, and withdrawals.
 
-## Build
+## Architecture & 0.20.0 Improvements
 
-Use JDK 17, Gradle 9.3.1, Android SDK Platform 37.0, Build Tools 36.0.0, NDK r28c, and Rust stable with the aarch64-linux-android target. Install the SDK and NDK on the build host and point ANDROID_HOME and ANDROID_NDK_ROOT at them.
+### Performance
+- **Batched Solana state refreshes**: `MainActivity` batches operator SOL balance, NEIRO ATA, and SPL Record listing lookups into a single `getMultipleAccounts` RPC round-trip (with graceful fallback) while running `Earnings.sync` concurrently.
+- **Cached mainnet verification & rent exemption**: `Chain.checkMainnet()` caches verified mainnet genesis status for 5 minutes (with `Chain.checkMainnetFresh()` for uncached diagnostics) and caches immutable `getMinimumBalanceForRentExemption` lookups per RPC URL.
+- **Price feed coalescing**: `Engine.priceResponse()` adds a 5-second thread-safe in-memory cache with in-flight request coalescing so bursts of Kora fee quotes and signs do not hammer `price.neiropay.app`.
+- **Keep-alive networking & loopback tuning**: `Chain`, `ManagedRpc`, `Rpc`, and `Engine` preserve HTTP keep-alive TLS connections on `200 OK` responses. `PeerTls` binds with `SO_REUSEADDR`, `TCP_NODELAY`, backlog 32, and 24 concurrent slots to eliminate restart `BindException` failures.
+- **Split relay pools & instant reconnect**: `Relay` separates fast read-only/health calls (4-thread pool) from signing/quote workloads (8-thread pool), applies ±25% reconnect backoff jitter, and wakes immediately on `ConnectivityManager.onAvailable()`.
+- **16KB-aligned native engine**: `mobile/build-native.sh` compiles `libneiro_seeker.so` with 16KB ELF page alignment (`-Wl,-z,max-page-size=16384`), symbol stripping, and optimized release builds.
+
+### Security
+- **Strict cleartext policy**: `AndroidManifest.xml` replaces global cleartext traffic with `@xml/network_security_config`, forbidding cleartext network traffic globally and allowing loopback cleartext only for `127.0.0.1` and `localhost`.
+- **Hardened Hardware Key Attestation gateway**: `relay/gateway/attest.mjs` enforces constant-time release signer matching (`timingSafeEqual`), non-zero verified boot key checks, hardware-generated sign-only EC P-256 keys, rejection of `allApplications` keys, optional `MIN_APP_VERSION_CODE` enforcement, and single-flight Google trust-root refresh with stale grace window.
+- **Bounded relay & vault validation**: `relay/cloudflare/membership.mjs` enforces bounded response reads; `SettingsVault` strictly validates payload structure and 12-byte GCM IVs; `BuildTrust` surfaces compile-time and runtime package/signer trust status cleanly.
+
+### Reliability
+- **Atomic cross-process state**: `OperatorService` writes `operator-info.json` atomically via `AtomicFile`, eliminating torn reads between background service and UI processes.
+- **Resilient Keystore & startup handling**: `ManagedRpc` caches active aliases and re-reads disk state before re-enrolling on cross-process rotation. `OperatorService` fails fast on HTTP 403 (`ManagedRpc.AuthRejectedException`) so community-signed builds immediately display actionable RPC guidance instead of retrying indefinitely, and gracefully drains worker threads on shutdown.
+- **Per-receipt earnings isolation**: `Earnings` isolates per-receipt sync errors and expires persistently unlanded/pruned receipts after 24 failed attempts so stale transactions never stall syncing or waste RPC quota.
+
+### Material 3 Expressive UI (Light & Dark Themes)
+- **Full Compose redesign**: Node Command Center, Wallet & Custody Hub, Grouped Settings, Owner (Fund / Withdraw / Deposit QR), NEIRO → SOL Swap, and Listing Receipt screens built in Jetpack Compose Material 3 (`material3:1.5.0`) with automatic Light and OLED-friendly Dark color schemes, `enableEdgeToEdge()`, and tabular numerals (`tnum`).
+- **Operator UX**: Live pulsing status indicators, dark-mode-safe white quiet zone for Deposit QR codes, 25% / 50% / 75% / Max quick-fill chips, interactive RPC / Price / Fee Quote / Hardware Signer latency diagnostics, and a one-tap Settings shortcut banner for community builds.
+
+---
+
+## Build, sign, and install your own APK
+
+### Prerequisites
+Install JDK 17, Gradle 9.3.1, Android SDK Platform 37.0, Build Tools 36.0.0, Android NDK r28c, and Rust stable with the Android ARM64 target:
 
 ```sh
-git init kora
-git -C kora fetch --depth=1 https://github.com/solana-foundation/kora.git 5ab6494af08129a2de878c72aa51deacb40615e6
-git -C kora checkout --detach FETCH_HEAD
-git -C kora apply ../android-kora.patch
 rustup target add aarch64-linux-android --toolchain stable
-mobile/build-native.sh
-# Set JAVA_HOME, ANDROID_HOME and SDK_TOOLS (Android build-tools directory).
-# Set APK_KEYSTORE, APK_ALIAS and APK_PASS using your signing credentials.
-mobile/package.sh
 ```
 
-The signed APK is written to mobile/build/NPN-Kora-Seeker.apk. Updating a funded installation requires the same signing certificate. Use a separate package ID for builds signed with another key. The release excludes debug UI fixtures, emulator certificates and device credentials.
+`scripts/build-apk.sh` auto-discovers `JAVA_HOME`, `ANDROID_HOME`, `ANDROID_NDK_ROOT`, `SDK_TOOLS`, and `GRADLE` (including standard Android Studio and Gradle JDK/wrapper locations), and automatically fetches and patches `solana-foundation/kora` at commit `5ab6494af08129a2de878c72aa51deacb40615e6` (reusing `../kora` if already present).
+
+### 1-Command Community Build Flow
+
+1. **Create your own signing keystore** (PKCS12 RSA-3072, `chmod 600`) and print its SHA-256 fingerprint:
+   ```sh
+   scripts/build-apk.sh --init-keystore ~/npn-community.p12 --community
+   ```
+2. **Build, sign, verify, and install** your community APK with your own HTTPS Solana mainnet RPC (Helius, Triton, QuickNode, Alchemy, or your own validator):
+   ```sh
+   scripts/build-apk.sh \
+     --keystore ~/npn-community.p12 \
+     --community \
+     --rpc https://mainnet.helius-rpc.com/?api-key=YOUR_KEY \
+     --install
+   ```
+
+You can also run both steps in one command:
+```sh
+scripts/build-apk.sh \
+  --init-keystore ~/npn-community.p12 \
+  --community \
+  --rpc https://mainnet.helius-rpc.com/?api-key=YOUR_KEY \
+  --install
+```
+
+Useful options:
+- `--skip-native` — reuse an already-built `libneiro_seeker.so` for fast UI/APK rebuilds.
+- `--pass-env MY_KS_PASS` — supply the keystore password via an environment variable (never passed in command-line arguments or printed to logs; prompts securely when interactive).
+- `--package-id com.example.seeker` — customize `applicationId` (`--community` defaults to `com.neiropay.seeker.community` so it installs cleanly side-by-side with the official app).
+- `--official-signer <64-char-sha256>` — maintainer flag to pin `BuildConfig.OFFICIAL_SIGNER_SHA256` on official release builds.
+- Run `scripts/build-apk.sh --help` for the complete reference.
+
+### Maintainer / Manual Gradle & `mobile/package.sh` Flow
+
+You can also use `mobile/build-native.sh` and `mobile/package.sh` directly (supporting Gradle `-P` passthrough flags), or configure an ignored local `signing.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) for direct `gradle assembleRelease`:
+
+```sh
+mobile/build-native.sh
+# Set JAVA_HOME, ANDROID_HOME (SDK_TOOLS auto-detected if unset), APK_KEYSTORE, APK_ALIAS, APK_PASS.
+mobile/package.sh -PnpnOfficialSignerSha256=<OFFICIAL_CERT_SHA256>
+```
+
+The signed and verified APK is written to `mobile/build/NPN-Kora-Seeker.apk`. Updating a funded installation requires the same signing certificate. Always use a separate package ID (such as `com.neiropay.seeker.community`) for builds signed with another key, and never commit keystores or `signing.properties` (both are gitignored).
+
+---
+
+## Free Managed RPC Security Boundary
+
+Community-signed and self-built APKs are first-class citizens on the Neiro Payment Network — they work seamlessly with any HTTPS Solana mainnet RPC provider (Helius, Triton, QuickNode, etc.), configured either at build time via `--rpc` (`BuildConfig.DEFAULT_RPC_URL`) or at runtime under **Settings → Network & RPC**.
+
+To protect the free Managed RPC at `https://rpc.neiropay.app` against quota drain and abuse, `relay/gateway/` supports two explicit deployment modes controlled by `ALLOW_COMMUNITY_BUILDS`:
+
+### Hardware Attestation Baseline (Always Enforced in Both Modes)
+On every enrollment, `relay/gateway/attest.mjs` verifies the handset's **Android Hardware Key Attestation** chain against Google's hourly-refreshed trust roots and revocation list and always enforces:
+
+1. **Genuine Seeker hardware**: `attestationIdManufacturer == "Solana Mobile Inc."` and `attestationIdModel == "Seeker"`.
+2. **Locked Verified Boot**: Verified Boot state is `Verified`, device is locked, and the 32-byte verified boot key is non-zero.
+3. **Hardware-isolated signing key**: Hardware-backed (TEE / StrongBox) EC P-256 sign-only key generated in hardware, with `allApplications` strictly rejected.
+4. **Single-app attestation identity**: Exactly one Android package ID and one 32-byte signing certificate digest in `attestationApplicationId`.
+
+### Mode 1: Strict Official-Only (`ALLOW_COMMUNITY_BUILDS=false`, default)
+- Enrollment additionally requires the exact official package ID (`com.neiropay.seeker`), a constant-time SHA-256 match against `APP_SIGNER_SHA256`, and optional `MIN_APP_VERSION_CODE`.
+- Even if a third-party APK is compiled with `com.neiropay.seeker`, Android's KeyMint/Keymaster hardware embeds the actual signing certificate digest directly into the signed attestation extension — the gateway immediately rejects enrollment with HTTP `403`, and the app directs the operator to configure their own HTTPS mainnet RPC.
+
+### Mode 2: Anti-Drain Open Community Seeker (`ALLOW_COMMUNITY_BUILDS=true`, opt-in)
+When a gateway operator opts into `ALLOW_COMMUNITY_BUILDS=true`, community-signed APKs with a valid Android package ID (such as `com.neiropay.seeker.community`) running on **genuine, locked Seeker hardware** can enroll in the `community` tier behind a 4-layer anti-drain defense:
+
+1. **Hardware Seeker gate**: Emulators, rooted/unlocked devices, servers, and bots cannot enroll.
+2. **Strict `feePayer === payer` transaction enforcement**: `relay/gateway/policy.mjs` (`txFeePayer`) parses both Solana Legacy and Versioned v0 transactions and enforces `accountKeys[0] === payer` on every `sendTransaction` and `simulateTransaction`, even after listing — preventing anyone from turning the Managed RPC into a general-purpose Solana RPC proxy.
+3. **Finalized mainnet listing gate**: Unlisted devices are restricted to minimal bootstrap operations until their signed mainnet SPL Record listing is finalized on-chain.
+4. **Two-tier per-device quotas + instant kill-switch**: Durable Object SQLite tracks per-device minute, hourly, daily, and heavy-call (`getTransaction`) budgets separately for official vs. community tiers (defaults — Official: 60/min & 500/day unlisted, 180/min, 3,000/hr, 25,000/day & 30 `getTransaction`/min listed; Community: 20/min & 200/day unlisted, 120/min, 1,500/hr, 10,000/day & 15 `getTransaction`/min listed), alongside an optional `UNLISTED_TRAFFIC` IP rate-limit binding for `/challenge` and unlisted traffic. Setting `ALLOW_COMMUNITY_BUILDS=false` immediately invalidates cached community enrollments with HTTP `401`.
+
+---
 
 ## Dependencies and verification
 
-The Material Symbols assets come from google/material-design-icons at 10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7. The upstream license is included.
+The Material Symbols assets come from `google/material-design-icons` at `10ecc14790612ca8fd164e3f4ffe9c16fc50d5b7`. The upstream license is included.
 
-The Gradle build pins Google’s Android UI libraries. The bundled jars include Mobile Wallet Adapter clientlib and common 2.0.7, nv-websocket-client 2.14, ZXing core 3.5.3 and rustls-platform-verifier Android classes. The Rust revisions are pinned in mobile/native/Cargo.lock. The Neiro coin uses the artwork published by the network. [NPN artwork](https://neiropay.com/assets/neiro-official.png)
+The Gradle build pins Google's Android UI libraries (`material:1.14.0`, `activity-compose:1.13.0`, `material3:1.5.0`). The bundled jars include Mobile Wallet Adapter clientlib and common 2.0.7, nv-websocket-client 2.14, ZXing core 3.5.3, and rustls-platform-verifier Android classes. The Rust revisions are pinned in `mobile/native/Cargo.lock`. The Neiro coin uses the artwork published by the network: [NPN artwork](https://neiropay.com/assets/neiro-official.png).
 
 The relay source is in `relay/cloudflare`. Its example Wrangler configuration has no production routes. For an authorized deployment, supply a local `wrangler.toml` with the correct routes and rate-limit namespace for that environment. Keep deployment credentials and APK signing credentials outside Git. The source checkout omits device-specific debug fixtures and transaction evidence.
 
-The managed relay checks the operator’s signed, finalized mainnet listing before opening a phone connection and before forwarding each public request. A missing listing returns 404. A registry outage returns 503. Active sockets are periodically rechecked. A temporary registry error leaves an authenticated connection idle for up to five minutes since its last successful check. Public requests still require a fresh registry check. Confirmed removal closes the socket on recheck. The shared hostname persists when an operator leaves. Its operator path stops serving requests once the RPC sees the finalized removal.
+The managed relay checks the operator's signed, finalized mainnet listing before opening a phone connection and before forwarding each public request. A missing listing returns `404`. A registry outage returns `503`. Active sockets are periodically rechecked. A temporary registry error leaves an authenticated connection idle for up to five minutes since its last successful check. Public requests still require a fresh registry check. Confirmed removal closes the socket on recheck. The shared hostname persists when an operator leaves; its operator path stops serving requests once the RPC sees the finalized removal.
 
 Run `node --test relay/cloudflare/membership.test.mjs` with Node 24 to test relay admission and removal.
 
-### Managed RPC
+### Managed RPC gateway deployment
 
-The Android and native Kora clients send signed requests to the NPN gateway. The gateway checks Android hardware attestation, verified boot, the Seeker model, the Android package and the release signing certificate. A separate device key signs each timestamped request with a single-use nonce. Google’s published trust roots and revocation list are refreshed hourly. Enrollments expire after one day. The gateway limits RPC methods, request sizes and request rates. An operator can enter a custom HTTPS mainnet RPC in Settings. The phone then sends its chain requests to that provider. Device verification for the NPN relay is independent of this choice.
-
-The gateway is in `relay/gateway`. Install its pinned dependencies with `npm ci`, then run `npm test`. For a deployment, configure the hostname, the expected Android release certificate digest and the Worker secret `TRITON_MAINNET_RPC`. Only the Worker needs the upstream credential. The relay calls the gateway through a private Cloudflare service binding. Only an enrolled device’s signed, finalized listing is checked through Triton. Missing configuration or an upstream outage fails closed.
+The gateway is in `relay/gateway`. Install its pinned dependencies with `npm ci`, then run `npm test` (Node 24). For a deployment, configure the hostname (`GATEWAY_HOST`), the expected Android release certificate digest (`APP_SIGNER_SHA256`), optional `MIN_APP_VERSION_CODE`, optional `ALLOW_COMMUNITY_BUILDS` (`"false"` strict official-only by default; `"true"` for the anti-drain community Seeker tier with configurable `OFFICIAL_DAILY_LIMIT` / `COMMUNITY_DAILY_LIMIT` and optional `UNLISTED_TRAFFIC` rate-limit binding), and the Worker secret `TRITON_MAINNET_RPC`. Only the Worker needs the upstream credential. The relay calls the gateway through a private Cloudflare service binding. Only an enrolled device's signed, finalized listing is checked through Triton. Missing configuration or an upstream outage fails closed.
 
 ### Wallet and listing changes
 
-The operator wallet swaps NEIRO to native SOL using a fixed Raydium AMM v4 pool. The app builds the instructions locally, simulates the quote and enforces a 0.5% minimum-output tolerance. It returns temporary account rent to the operator in the same transaction. An owner-approved swap is recorded locally before broadcast. A retry sends the identical signed transaction.
+The operator wallet swaps NEIRO to native SOL using a fixed Raydium AMM v4 pool. The app builds the instructions locally, simulates the quote, and enforces a 0.5% minimum-output tolerance. It returns temporary account rent to the operator in the same transaction. An owner-approved swap is recorded locally before broadcast; a retry sends the identical signed transaction.
 
 Apply settings restarts Kora with the saved configuration. Changes to advertised fee terms require device approval for a registry write. The operator resumes public sponsorship when its finalized listing matches its local policy.
 
 ### License
 
-NPN code is MIT licensed. The bundled nv-websocket-client 2.14 and ZXing core 3.5.3 jars use Apache License 2.0. The rustls-platform-verifier Android library is used under Apache License 2.0. Third-party components and artwork retain their original terms. Kora’s MIT notice and the bundled third-party license files are included.
+NPN code is MIT licensed. The bundled nv-websocket-client 2.14 and ZXing core 3.5.3 jars use Apache License 2.0. The rustls-platform-verifier Android library is used under Apache License 2.0. Third-party components and artwork retain their original terms. Kora's MIT notice and the bundled third-party license files are included.

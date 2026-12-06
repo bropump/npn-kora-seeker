@@ -1,19 +1,133 @@
+import java.net.URI
+import java.util.Locale
+
 plugins {
     id 'com.android.application' version '9.1.0'
     id 'org.jetbrains.kotlin.plugin.compose' version '2.2.10'
 }
+
+def officialPackageId = 'com.neiropay.seeker'
+
+def rawAppId = (findProperty('npnApplicationId') ?: System.getenv('NPN_APPLICATION_ID') ?: officialPackageId).toString().trim()
+if (!(rawAppId ==~ /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/)) {
+    throw new GradleException("Invalid npnApplicationId / NPN_APPLICATION_ID: '${rawAppId}'")
+}
+
+def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '20').toString().trim()
+int appVersionCode
+try {
+    appVersionCode = Integer.parseInt(rawVersionCode)
+} catch (NumberFormatException ignored) {
+    throw new GradleException("Invalid npnVersionCode / NPN_VERSION_CODE (must be positive integer): '${rawVersionCode}'")
+}
+if (appVersionCode <= 0) {
+    throw new GradleException("Invalid npnVersionCode / NPN_VERSION_CODE (must be > 0): '${rawVersionCode}'")
+}
+
+def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.20.0').toString().trim()
+if (appVersionName.isEmpty() || appVersionName.contains('"') || appVersionName.contains('\n') || appVersionName.contains('\r')) {
+    throw new GradleException("Invalid npnVersionName / NPN_VERSION_NAME: '${appVersionName}'")
+}
+
+def officialSignerSha256 = (findProperty('npnOfficialSignerSha256') ?: System.getenv('NPN_OFFICIAL_SIGNER_SHA256') ?: '')
+        .toString().trim().toLowerCase(Locale.ROOT)
+if (!officialSignerSha256.isEmpty() && !(officialSignerSha256 ==~ /^[0-9a-f]{64}$/)) {
+    throw new GradleException("Invalid npnOfficialSignerSha256 / NPN_OFFICIAL_SIGNER_SHA256: must be empty or 64-character hex")
+}
+
+def defaultRpcUrl = (findProperty('npnDefaultRpc') ?: System.getenv('NPN_DEFAULT_RPC') ?: 'https://rpc.neiropay.app').toString().trim()
+if (!defaultRpcUrl.startsWith('https://') || defaultRpcUrl.contains('"') || defaultRpcUrl.contains('\\') || defaultRpcUrl =~ /[\s\u0000-\u001F]/) {
+    throw new GradleException("Invalid npnDefaultRpc / NPN_DEFAULT_RPC: must be a valid https:// URL")
+}
+try {
+    def parsedRpc = new URI(defaultRpcUrl)
+    if (!'https'.equalsIgnoreCase(parsedRpc.scheme) || parsedRpc.host == null || parsedRpc.host.trim().isEmpty()) {
+        throw new GradleException("Invalid npnDefaultRpc / NPN_DEFAULT_RPC: missing HTTPS host")
+    }
+} catch (URISyntaxException e) {
+    throw new GradleException("Invalid npnDefaultRpc / NPN_DEFAULT_RPC URL: ${e.message}", e)
+}
+
+def signingProps = new Properties()
+def signingPropsFile = [file('signing.properties'), file('../signing.properties')].find { it.isFile() }
+if (signingPropsFile != null) {
+    signingPropsFile.withInputStream { signingProps.load(it) }
+}
+
+def resolveKeystoreFile = { String rawPath ->
+    if (rawPath == null || rawPath.isEmpty()) return null
+    def direct = new File(rawPath)
+    if (direct.isAbsolute()) return direct
+    if (signingPropsFile != null) {
+        def relToProps = new File(signingPropsFile.parentFile, rawPath)
+        if (relToProps.isFile()) return relToProps
+    }
+    def relToMobile = file(rawPath)
+    if (relToMobile.isFile()) return relToMobile
+    def relToRepo = file("../${rawPath}")
+    if (relToRepo.isFile()) return relToRepo
+    return relToMobile
+}
+
+def releaseKeystorePath = (findProperty('npnKeystore')
+        ?: System.getenv('APK_KEYSTORE')
+        ?: signingProps.getProperty('storeFile')
+        ?: signingProps.getProperty('APK_KEYSTORE')
+        ?: '').toString().trim()
+def releaseStorePass = (System.getenv('APK_PASS')
+        ?: signingProps.getProperty('storePassword')
+        ?: signingProps.getProperty('APK_PASS')
+        ?: '').toString()
+def releaseKeyAlias = (findProperty('npnKeyAlias')
+        ?: System.getenv('APK_ALIAS')
+        ?: signingProps.getProperty('keyAlias')
+        ?: signingProps.getProperty('APK_ALIAS')
+        ?: 'neiro-device-test').toString().trim()
+def releaseKeyPass = (System.getenv('APK_KEY_PASS')
+        ?: signingProps.getProperty('keyPassword')
+        ?: signingProps.getProperty('APK_KEY_PASS')
+        ?: releaseStorePass).toString()
+
+def releaseKeystoreFile = resolveKeystoreFile(releaseKeystorePath)
+def hasReleaseSigning = releaseKeystoreFile != null && !releaseStorePass.isEmpty() && !releaseKeyAlias.isEmpty()
+if (hasReleaseSigning && !releaseKeystoreFile.isFile()) {
+    throw new GradleException("Configured release keystore does not exist: ${releaseKeystoreFile}")
+}
+
 android {
     namespace 'com.neiropay.seeker'
     compileSdk 37
     defaultConfig {
-        applicationId 'com.neiropay.seeker'
+        applicationId rawAppId
         minSdk 33
         targetSdk 35
-        versionCode 19
+        versionCode appVersionCode
+        versionName appVersionName
         ndk { abiFilters 'arm64-v8a' }
-        versionName '0.19.0'
+        buildConfigField "String", "OFFICIAL_PACKAGE_ID", "\"${officialPackageId}\""
+        buildConfigField "String", "OFFICIAL_SIGNER_SHA256", "\"${officialSignerSha256}\""
+        buildConfigField "String", "DEFAULT_RPC_URL", "\"${defaultRpcUrl}\""
     }
-    buildTypes { debug { applicationIdSuffix ".uicheck" } }
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                storeFile releaseKeystoreFile
+                storePassword releaseStorePass
+                keyAlias releaseKeyAlias
+                keyPassword releaseKeyPass
+            }
+        }
+    }
+    buildTypes {
+        debug {
+            applicationIdSuffix ".uicheck"
+        }
+        release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
     sourceSets {
         main {
             manifest.srcFile 'AndroidManifest.xml'
@@ -24,7 +138,10 @@ android {
             jniLibs.srcDirs = ['build/native-libs']
         }
     }
-    buildFeatures { compose true }
+    buildFeatures {
+        compose true
+        buildConfig true
+    }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
         targetCompatibility JavaVersion.VERSION_17
@@ -34,6 +151,7 @@ android {
         resources.excludes += ['META-INF/INDEX.LIST']
     }
 }
+
 dependencies {
     implementation 'com.google.android.material:material:1.14.0'
     implementation fileTree(dir: '../jars', include: ['*.jar'], exclude: ['kotlin.jar'])
