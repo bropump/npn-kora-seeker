@@ -21,11 +21,15 @@ public final class ManagedRpc extends Application {
         AuthRejectedException() { super(MESSAGE); }
     }
     private static final char[] HEX = "0123456789abcdef".toCharArray();
+    private static final class KeyEntry {
+        final String alias;
+        final PrivateKey key;
+        KeyEntry(String alias, PrivateKey key) { this.alias = alias; this.key = key; }
+    }
     private static final Object KEY_LOCK = new Object();
     private static File dir;
     private static volatile String payer;
-    private static volatile String cachedAlias = "";
-    private static volatile PrivateKey cachedKey;
+    private static volatile KeyEntry cachedKeyEntry;
     @Override public void onCreate() { super.onCreate(); dir = getNoBackupFilesDir(); }
     private static byte[] utf(String value) { return value.getBytes(StandardCharsets.UTF_8); }
     private static String b64(byte[] bytes) { return Base64.encodeToString(bytes, Base64.NO_WRAP); }
@@ -41,32 +45,32 @@ public final class ManagedRpc extends Application {
     private static KeyStore store() throws Exception { KeyStore k = KeyStore.getInstance("AndroidKeyStore"); k.load(null); return k; }
     private static PrivateKey loadKey(String alias) throws Exception {
         if (alias == null || alias.isEmpty()) return null;
+        KeyEntry entry = cachedKeyEntry;
+        if (entry != null && alias.equals(entry.alias)) return entry.key;
         synchronized (KEY_LOCK) {
-            if (alias.equals(cachedAlias) && cachedKey != null) return cachedKey;
+            entry = cachedKeyEntry;
+            if (entry != null && alias.equals(entry.alias)) return entry.key;
             PrivateKey key = (PrivateKey) store().getKey(alias, null);
             if (key != null) {
-                cachedAlias = alias;
-                cachedKey = key;
+                cachedKeyEntry = new KeyEntry(alias, key);
                 return key;
             }
-            if (alias.equals(cachedAlias)) {
-                cachedAlias = "";
-                cachedKey = null;
+            if (entry != null && alias.equals(entry.alias)) {
+                cachedKeyEntry = null;
             }
             return null;
         }
     }
     private static void cacheKey(String alias, PrivateKey key) {
         synchronized (KEY_LOCK) {
-            cachedAlias = alias;
-            cachedKey = key;
+            cachedKeyEntry = new KeyEntry(alias, key);
         }
     }
     private static void clearCachedKey(String alias) {
         synchronized (KEY_LOCK) {
-            if (alias == null || alias.isEmpty() || alias.equals(cachedAlias)) {
-                cachedAlias = "";
-                cachedKey = null;
+            KeyEntry entry = cachedKeyEntry;
+            if (entry != null && (alias == null || alias.isEmpty() || alias.equals(entry.alias))) {
+                cachedKeyEntry = null;
             }
         }
     }
@@ -114,7 +118,6 @@ public final class ManagedRpc extends Application {
         HttpURLConnection c = (HttpURLConnection) new java.net.URL(URL + path).openConnection();
         c.setInstanceFollowRedirects(false); c.setConnectTimeout(8000); c.setReadTimeout(25000);
         c.setRequestMethod("POST"); c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/json");
-        c.setFixedLengthStreamingMode(body.length);
         boolean ok = false;
         try {
             c.setRequestProperty("NPN-Payer", payer);
@@ -181,8 +184,8 @@ public final class ManagedRpc extends Application {
         nextEnrollmentCheck = now + 60000;
     }
     private static String signedPost(String path, byte[] body) throws Exception {
-        String alias = cachedAlias;
-        if (alias.isEmpty()) alias = current();
+        KeyEntry entry = cachedKeyEntry;
+        String alias = entry != null ? entry.alias : current();
         if (alias.isEmpty() || payer == null) alias = enroll("");
         try {
             return post(path, body, alias);

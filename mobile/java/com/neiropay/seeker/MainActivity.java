@@ -84,7 +84,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 saved.put("rpc", defaultRpc());
                 SettingsVault.save(prefs, saved);
             } catch (Exception e) {
-                settingsError = "Could not save managed RPC settings.";
+                settingsError = "Could not save default RPC settings.";
             }
         }
         secret = saved.optString("peer", "");
@@ -203,10 +203,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 autoSetup = true;
                 startNode(true);
             }
-            @Override public void onResetManagedRpc() {
+            @Override public void onResetBuiltInRpc() {
                 if (BuildTrust.isOfficialRelease(MainActivity.this)) {
                     uiState.setRpcInput(ManagedRpc.URL);
-                    note("Reset to Managed RPC. Tap Apply settings to use it.");
+                    note("Reset to NeiroPay RPC. Tap Apply settings to use it.");
                 }
             }
         });
@@ -620,7 +620,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 verify.update(challenge);
                 if (!verify.verify(signature)) throw new IOException("Device signature did not verify");
                 ok = true;
-                result = "Mainnet slot " + slot + " · NEIRO verified · " + key.protection + " Ed25519 OK";
+                result = "Mainnet slot " + slot + " · NEIRO verified · Seeker hardware signer OK";
             } catch (Exception e) {
                 result = "Failed at " + stage + " · " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             }
@@ -808,7 +808,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                             && System.currentTimeMillis() - receipts.getLong("finalizedAt", 0) < 30000;
 
                         uiState.setShowReceiptButton(pending || !last.isEmpty());
-                        uiState.setReceiptButtonLabel(pending ? "Pending listing" : "Listing receipt");
+                        uiState.setReceiptButtonLabel(pending ? "Pending" : "Receipt");
 
                         boolean showUrl = !url.isEmpty() && ((ok && listed) || url.equals(publishedUrl));
                         boolean startupFailed = f.startsWith("Startup failed");

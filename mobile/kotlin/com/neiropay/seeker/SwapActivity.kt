@@ -10,7 +10,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -320,8 +319,7 @@ class SwapActivity : ComponentActivity() {
                         // 1. Flagship NEIRO -> SOL Swap Input Card
                         Surface(
                             shape = RoundedCornerShape(28.dp),
-                            color = MaterialTheme.colorScheme.surfaceContainerLow,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                            color = MaterialTheme.colorScheme.surfaceContainerLow
                         ) {
                             Column(
                                 modifier = Modifier
@@ -442,9 +440,8 @@ class SwapActivity : ComponentActivity() {
                         AnimatedVisibility(visible = q != null) {
                             if (q != null) {
                                 Surface(
-                                    shape = RoundedCornerShape(24.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                                    shape = RoundedCornerShape(26.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainer
                                 ) {
                                     Column(
                                         modifier = Modifier
@@ -546,9 +543,8 @@ class SwapActivity : ComponentActivity() {
                         // 3. Receipt & Status Card
                         if (status.isNotBlank() || sig.isNotEmpty()) {
                             Surface(
-                                shape = RoundedCornerShape(24.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                                shape = RoundedCornerShape(26.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerLow
                             ) {
                                 Column(
                                     modifier = Modifier

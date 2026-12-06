@@ -115,7 +115,6 @@ final class Chain {
         c.setInstanceFollowRedirects(false); c.setConnectTimeout(6000); c.setReadTimeout(12000);
         c.setRequestMethod("POST"); c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/json");
         byte[] payload = request.toString().getBytes(StandardCharsets.UTF_8);
-        c.setFixedLengthStreamingMode(payload.length);
         boolean ok = false;
         try {
             try (OutputStream out = c.getOutputStream()) { out.write(payload); }

@@ -16,7 +16,7 @@ final class PeerTls implements AutoCloseable {
     private static final String ALIAS = "neiropay.peer.tls.v2";
     final String pem;
     private final SSLServerSocket server;
-    private final Semaphore slots = new Semaphore(24);
+    private final Semaphore slots = new Semaphore(32);
     private final ExecutorService workers = Executors.newCachedThreadPool();
     final int backend;
     PeerTls(int port) throws Exception {
@@ -58,17 +58,17 @@ final class PeerTls implements AutoCloseable {
     }
     private static void copy(Socket from, Socket to) throws IOException {
         byte[] buf = new byte[16384]; int count; InputStream in = from.getInputStream(); OutputStream out = to.getOutputStream();
-        while ((count = in.read(buf)) != -1) out.write(buf, 0, count);
+        while ((count = in.read(buf)) != -1) { out.write(buf, 0, count); out.flush(); }
     }
     private void relay(SSLSocket client) {
         try (SSLSocket peer = client; Socket local = new Socket()) {
             peer.setTcpNoDelay(true);
             peer.setSoTimeout(15000);
             peer.startHandshake();
-            peer.setSoTimeout(60000);
+            peer.setSoTimeout(300000);
             local.setTcpNoDelay(true);
             local.connect(new InetSocketAddress("127.0.0.1", backend), 1500);
-            local.setSoTimeout(120000);
+            local.setSoTimeout(300000);
             workers.execute(() -> { try { copy(peer, local); } catch (IOException ignored) {} finally { try { local.shutdownOutput(); } catch (IOException ignored) {} } });
             copy(local, peer);
         } catch (IOException | RejectedExecutionException e) {

@@ -2,9 +2,9 @@ package com.neiropay.seeker
 
 import android.content.ClipData
 import android.content.ClipboardManager
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -192,11 +192,11 @@ internal fun ListingScreen(
                         .semantics { heading() },
                     style = MaterialTheme.typography.headlineLarge
                 )
-                Surface(
-                    shape = RoundedCornerShape(28.dp),
-                    color = npn.heroContainer,
-                    contentColor = npn.onHeroContainer,
-                    border = BorderStroke(1.dp, npn.heroBorder)
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(32.dp))
+                        .npnHeroBackdrop(npn)
                 ) {
                     Column(
                         modifier = Modifier
@@ -228,7 +228,7 @@ internal fun ListingScreen(
                                     .fillMaxWidth()
                                     .clip(CircleShape),
                                 color = npn.heroAccent,
-                                trackColor = npn.heroChipContainer
+                                trackColor = npn.heroGlass
                             )
                         }
                     }
@@ -236,9 +236,8 @@ internal fun ListingScreen(
 
                 // Copyable Transaction Signature Card
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                    shape = RoundedCornerShape(28.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     Column(
                         modifier = Modifier
@@ -316,11 +315,11 @@ internal fun ListingScreen(
             )
 
             // Expressive Cost Hero Card
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = npn.heroContainer,
-                contentColor = npn.onHeroContainer,
-                border = BorderStroke(1.dp, npn.heroBorder)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(32.dp))
+                    .npnHeroBackdrop(npn)
             ) {
                 Column(
                     modifier = Modifier
@@ -355,9 +354,8 @@ internal fun ListingScreen(
 
             // Structured Cost Breakdown Card
             Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow
             ) {
                 Column(
                     modifier = Modifier

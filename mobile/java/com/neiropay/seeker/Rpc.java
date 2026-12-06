@@ -10,7 +10,7 @@ import javax.net.ssl.*;
 
 final class Rpc {
     private static final String PEER_ALIAS = "neiropay.peer.tls.v2";
-    private static SSLSocketFactory factory;
+    private static volatile SSLSocketFactory factory;
     private static byte[] cachedCert;
 
     static synchronized void invalidate() {
@@ -18,9 +18,13 @@ final class Rpc {
         cachedCert = null;
     }
 
-    private static synchronized SSLSocketFactory peerFactory() throws Exception {
-        if (factory != null) return factory;
-        return rebuildFactory();
+    private static SSLSocketFactory peerFactory() throws Exception {
+        SSLSocketFactory current = factory;
+        if (current != null) return current;
+        synchronized (Rpc.class) {
+            if (factory != null) return factory;
+            return rebuildFactory();
+        }
     }
 
     private static synchronized boolean refreshIfCertChanged() {
@@ -91,7 +95,6 @@ final class Rpc {
             c.setRequestMethod("POST"); c.setDoOutput(true);
             c.setRequestProperty("content-type", "application/json");
             c.setRequestProperty("x-api-key", token);
-            c.setFixedLengthStreamingMode(payload.length);
             try (OutputStream out = c.getOutputStream()) { out.write(payload); }
             if (c.getResponseCode() != 200) throw new IOException("HTTP " + c.getResponseCode());
             String response;

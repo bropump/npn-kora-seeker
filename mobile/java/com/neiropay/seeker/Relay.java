@@ -140,6 +140,7 @@ final class Relay implements AutoCloseable {
                     }
                 });
                 ws.connect();
+                try { ws.getSocket().setTcpNoDelay(true); } catch (Exception ignored) {}
                 long authDeadline = android.os.SystemClock.elapsedRealtime() + 15000;
                 while (!stopped && !ended.await(10, TimeUnit.SECONDS)) {
                     long now = android.os.SystemClock.elapsedRealtime();

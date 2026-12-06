@@ -25,10 +25,12 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,7 +50,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
-import androidx.compose.material3.AssistChipDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -60,6 +61,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -88,7 +90,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.draw.scale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalFocusManager
@@ -103,6 +108,7 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -153,7 +159,7 @@ internal class MainScreenState {
     var listingStatusText by mutableStateOf("Available after your mainnet listing is finalized")
     var listingBadge by mutableStateOf("Not listed")
     var showReceiptButton by mutableStateOf(false)
-    var receiptButtonLabel by mutableStateOf("Listing receipt")
+    var receiptButtonLabel by mutableStateOf("Receipt")
     var canLeave by mutableStateOf(false)
 
     // Settings form
@@ -184,28 +190,22 @@ internal class MainScreenState {
         snackbarNonce++
     }
 
-    fun shortCustody(): String = when {
-        storageProtection.contains("StrongBox", ignoreCase = true) -> "StrongBox"
-        storageProtection.isNotBlank() -> "TEE"
-        else -> ""
-    }
+    fun custodyLabel(): String = if (walletCreated || storageProtection.isNotBlank()) "Seeker hardware" else ""
 
     fun pricingBadge(): String {
-        if (customToml.isNotBlank()) return "Custom TOML"
+        if (customToml.isNotBlank()) return "Custom policy"
         return when (priceMode) {
             "free" -> "Free"
-            "fixed" -> "${fixedNeiro.ifBlank { "1" }} NEIRO fixed"
-            else -> "+${marginPercent.ifBlank { "50" }}% margin"
+            "fixed" -> "${fixedNeiro.ifBlank { "1" }} NEIRO"
+            else -> "+${marginPercent.ifBlank { "50" }}% fee"
         }
     }
 
-    fun rpcModeLabel(): String {
-        val current = savedRpcUrl.trim()
-        return if (current == ManagedRpc.URL) "Managed RPC" else "Custom RPC"
-    }
+    fun rpcModeLabel(): String =
+        if (savedRpcUrl.trim() == ManagedRpc.URL) "NeiroPay RPC" else "Custom RPC"
 
-    fun isManagedRpcSelected(): Boolean = rpcInput.trim() == ManagedRpc.URL
-    fun isSavedRpcManaged(): Boolean = savedRpcUrl.trim() == ManagedRpc.URL
+    fun isBuiltInRpcSelected(): Boolean = rpcInput.trim() == ManagedRpc.URL
+    fun isSavedRpcBuiltIn(): Boolean = savedRpcUrl.trim() == ManagedRpc.URL
 }
 
 internal interface MainScreenCallbacks {
@@ -234,7 +234,7 @@ internal interface MainScreenCallbacks {
     fun onResetTomlToForm()
     fun onConfirmBunnyPreset()
     fun onApplySettings()
-    fun onResetManagedRpc()
+    fun onResetBuiltInRpc()
 }
 
 internal object MainScreen {
@@ -248,6 +248,38 @@ internal object MainScreen {
         }
     }
 }
+
+private fun stripUnit(display: String, unit: String): String {
+    val suffix = " $unit"
+    return if (display.endsWith(suffix)) display.removeSuffix(suffix) else display
+}
+
+internal fun Modifier.npnHeroBackdrop(npn: NpnExtendedColors): Modifier = this
+    .background(
+        brush = Brush.linearGradient(
+            colors = listOf(npn.heroStart, npn.heroMid, npn.heroEnd)
+        )
+    )
+    .drawBehind {
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(npn.heroGlowPrimary, Color.Transparent),
+                center = Offset(size.width * 0.92f, size.height * 0.08f),
+                radius = size.width * 0.65f
+            ),
+            radius = size.width * 0.65f,
+            center = Offset(size.width * 0.92f, size.height * 0.08f)
+        )
+        drawCircle(
+            brush = Brush.radialGradient(
+                colors = listOf(npn.heroGlowSecondary, Color.Transparent),
+                center = Offset(size.width * 0.08f, size.height * 0.95f),
+                radius = size.width * 0.55f
+            ),
+            radius = size.width * 0.55f,
+            center = Offset(size.width * 0.08f, size.height * 0.95f)
+        )
+    }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -291,19 +323,26 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                 title = {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        Image(
-                            painter = painterResource(R.drawable.neiro_coin),
-                            contentDescription = "NPN Kora",
-                            modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                        )
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.25f),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Image(
+                                painter = painterResource(R.drawable.neiro_coin),
+                                contentDescription = "NPN Kora",
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .padding(2.dp)
+                                    .clip(CircleShape)
+                            )
+                        }
                         Column {
                             Text(
                                 text = "NPN Kora",
-                                style = MaterialTheme.typography.titleMedium,
+                                style = MaterialTheme.typography.titleLarge,
                                 fontWeight = FontWeight.Bold,
                                 maxLines = 1
                             )
@@ -317,6 +356,25 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                     }
                 },
                 actions = {
+                    if (state.walletCreated) {
+                        IconButton(
+                            onClick = callbacks::onRefreshBalances,
+                            enabled = !state.refreshingBalances
+                        ) {
+                            if (state.refreshingBalances) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    painter = painterResource(R.drawable.ms_refresh),
+                                    contentDescription = "Refresh balances",
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
                     TopStatusPill(state = state)
                     Spacer(Modifier.width(12.dp))
                 }
@@ -326,7 +384,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
             SnackbarHost(hostState = snackbarHostState) { data ->
                 Snackbar(
                     snackbarData = data,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = RoundedCornerShape(18.dp),
                     containerColor = MaterialTheme.colorScheme.inverseSurface,
                     contentColor = MaterialTheme.colorScheme.inverseOnSurface
                 )
@@ -357,28 +415,37 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                                     state.selectedTab = index
                                 }
                             },
+                            colors = NavigationBarItemDefaults.colors(
+                                indicatorColor = MaterialTheme.colorScheme.secondaryContainer,
+                                selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
+                                selectedTextColor = MaterialTheme.colorScheme.onSurface
+                            ),
                             icon = {
                                 Icon(
                                     painter = painterResource(if (selected) filled else outlined),
                                     contentDescription = label
                                 )
                             },
-                            label = { Text(label) }
+                            label = { Text(label, style = MaterialTheme.typography.labelMedium) }
                         )
                     }
                 }
             }
         }
     ) { insets ->
-        Box(
+        AnimatedContent(
+            targetState = state.selectedTab,
+            transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(120)) },
             modifier = Modifier
                 .fillMaxSize()
-                .padding(insets)
-        ) {
-            when (state.selectedTab) {
+                .padding(insets),
+            label = "main-tabs"
+        ) { tab ->
+            when (tab) {
                 0 -> NodeTab(
                     state = state,
                     callbacks = callbacks,
+                    onOpenWallet = { state.selectedTab = 1 },
                     onJumpToNetworkSettings = { state.focusRpcNonce++ }
                 )
                 1 -> WalletTab(state = state, callbacks = callbacks)
@@ -494,7 +561,7 @@ private fun PulsingDot(color: Color) {
     val infinite = rememberInfiniteTransition(label = "live-pulse")
     val scale by infinite.animateFloat(
         initialValue = 0.85f,
-        targetValue = 1.55f,
+        targetValue = 1.6f,
         animationSpec = infiniteRepeatable(
             animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Restart
@@ -536,6 +603,7 @@ private fun PulsingDot(color: Color) {
 private fun NodeTab(
     state: MainScreenState,
     callbacks: MainScreenCallbacks,
+    onOpenWallet: () -> Unit,
     onJumpToNetworkSettings: () -> Unit
 ) {
     val npn = LocalNpnColors.current
@@ -547,59 +615,67 @@ private fun NodeTab(
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Expressive Hero Status Card
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = npn.heroContainer,
-            contentColor = npn.onHeroContainer,
-            border = BorderStroke(1.dp, npn.heroBorder)
+        // 1. Flagship Google Wallet-grade Hero Card
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(32.dp))
+                .npnHeroBackdrop(npn)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        when {
-                            state.isRunningLive -> PulsingDot(color = npn.liveDot)
-                            state.isTransitioning -> CircularProgressIndicator(
-                                modifier = Modifier.size(14.dp),
-                                strokeWidth = 2.dp,
-                                color = npn.heroAccent
-                            )
-                            else -> Box(
-                                modifier = Modifier
-                                    .size(9.dp)
-                                    .clip(CircleShape)
-                                    .background(if (state.isErrorState) MaterialTheme.colorScheme.error else npn.heroSubtext.copy(alpha = 0.55f))
-                            )
-                        }
-                        Text(
-                            text = "OPERATOR NODE",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = npn.heroSubtext
-                        )
-                    }
                     Surface(
                         shape = CircleShape,
-                        color = npn.heroChipContainer,
+                        color = Color.Black.copy(alpha = 0.24f),
+                        contentColor = npn.onHeroContainer
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            when {
+                                state.isRunningLive -> PulsingDot(color = npn.liveDot)
+                                state.isTransitioning -> CircularProgressIndicator(
+                                    modifier = Modifier.size(12.dp),
+                                    strokeWidth = 2.dp,
+                                    color = npn.heroAccent
+                                )
+                                else -> Box(
+                                    modifier = Modifier
+                                        .size(8.dp)
+                                        .clip(CircleShape)
+                                        .background(if (state.isErrorState) MaterialTheme.colorScheme.error else npn.heroSubtext.copy(alpha = 0.6f))
+                                )
+                            }
+                            Text(
+                                text = "SOLANA MAINNET",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = npn.heroSubtext
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = CircleShape,
+                        color = npn.heroAccent.copy(alpha = 0.18f),
                         contentColor = npn.heroAccent
                     ) {
                         Text(
                             text = state.pricingBadge(),
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            style = MaterialTheme.typography.labelMedium.tabular(),
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -607,7 +683,7 @@ private fun NodeTab(
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = state.statusHeadline,
-                        style = MaterialTheme.typography.headlineLarge,
+                        style = MaterialTheme.typography.displaySmall,
                         color = npn.onHeroContainer,
                         modifier = Modifier.semantics {
                             heading()
@@ -625,17 +701,15 @@ private fun NodeTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    HeroPill(text = state.rpcModeLabel())
-                    val custody = state.shortCustody()
+                    HeroGlassPill(text = state.rpcModeLabel())
+                    val custody = state.custodyLabel()
                     if (custody.isNotEmpty()) {
-                        HeroPill(text = custody)
+                        HeroGlassPill(text = custody)
                     }
                     if (state.isCustomPackage) {
-                        HeroPill(text = "Community build")
+                        HeroGlassPill(text = "Community build")
                     }
                 }
-
-                Spacer(Modifier.height(2.dp))
 
                 // Primary & Secondary CTAs
                 if (state.setupActionLabel.isNotEmpty()) {
@@ -652,7 +726,8 @@ private fun NodeTab(
                     ) {
                         Text(
                             text = state.setupActionLabel,
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 }
@@ -665,7 +740,7 @@ private fun NodeTab(
                         colors = ButtonDefaults.buttonColors(
                             containerColor = npn.heroAccent,
                             contentColor = npn.onHeroAccent,
-                            disabledContainerColor = npn.heroChipContainer,
+                            disabledContainerColor = npn.heroGlass,
                             disabledContentColor = npn.heroSubtext
                         ),
                         modifier = Modifier
@@ -680,40 +755,47 @@ private fun NodeTab(
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = "Start operator",
-                            style = MaterialTheme.typography.titleMedium
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
                         )
                     }
                 } else {
-                    OutlinedButton(
+                    Surface(
                         onClick = callbacks::onStopNode,
                         enabled = state.stopEnabled,
                         shape = CircleShape,
-                        border = BorderStroke(1.dp, npn.heroSubtext.copy(alpha = 0.45f)),
-                        colors = ButtonDefaults.outlinedButtonColors(
-                            contentColor = npn.onHeroContainer,
-                            disabledContentColor = npn.heroSubtext.copy(alpha = 0.55f)
-                        ),
+                        color = npn.heroGlass,
+                        contentColor = npn.onHeroContainer,
+                        border = BorderStroke(1.dp, npn.heroGlassBorder),
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 50.dp)
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ms_stop),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text(
-                            text = "Stop operator",
-                            style = MaterialTheme.typography.titleSmall
-                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(vertical = 13.dp),
+                            horizontalArrangement = Arrangement.Center,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                painter = painterResource(R.drawable.ms_stop),
+                                contentDescription = null,
+                                tint = if (state.stopEnabled) npn.onHeroContainer else npn.heroSubtext.copy(alpha = 0.5f),
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Stop operator",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = if (state.stopEnabled) npn.onHeroContainer else npn.heroSubtext.copy(alpha = 0.5f)
+                            )
+                        }
                     }
                 }
             }
         }
 
         // 2. Community Build Callout Card
-        AnimatedVisibility(visible = !state.isOfficialRelease && state.isSavedRpcManaged()) {
+        AnimatedVisibility(visible = !state.isOfficialRelease && state.isSavedRpcBuiltIn()) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = npn.warningContainer,
@@ -735,12 +817,12 @@ private fun NodeTab(
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
-                            text = "Custom RPC required",
+                            text = "Community build RPC",
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
                     Text(
-                        text = "Community-signed builds cannot use the free Managed RPC. Configure your own HTTPS Solana mainnet RPC to run your operator.",
+                        text = "Built-in NeiroPay RPC is restricted to official releases unless enabled on the gateway. Add your own HTTPS Solana mainnet RPC in Settings.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     FilledTonalButton(
@@ -763,97 +845,94 @@ private fun NodeTab(
             }
         }
 
-        // 3. 2-Column KPI Metric Cards
+        // 3. Perfectly Equal 2-Column Expressive KPI Tiles
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            MetricCard(
-                modifier = Modifier.weight(1f),
+            ExpressiveKpiTile(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                containerColor = npn.solTileContainer,
+                badgeContent = {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(npn.solIconBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ms_bolt),
+                            contentDescription = null,
+                            tint = npn.solIconFg,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                },
+                unitPill = "SOL",
+                unitBg = npn.solIconBg,
+                unitFg = npn.solIconFg,
+                value = stripUnit(state.solBalance, "SOL"),
                 label = "Operator SOL",
-                value = state.solBalance,
                 caption = "Operating gas",
-                showRefresh = true,
-                refreshing = state.refreshingBalances,
-                onRefresh = callbacks::onRefreshBalances
+                onClick = onOpenWallet
             )
-            MetricCard(
-                modifier = Modifier.weight(1f),
-                label = "NEIRO Earned",
-                value = state.neiroEarned,
-                caption = "Finalized on-device",
-                showRefresh = false,
-                refreshing = false,
-                onRefresh = {}
+
+            ExpressiveKpiTile(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxHeight(),
+                containerColor = npn.neiroTileContainer,
+                badgeContent = {
+                    Box(
+                        modifier = Modifier
+                            .size(34.dp)
+                            .clip(CircleShape)
+                            .background(npn.neiroIconBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Image(
+                            painter = painterResource(R.drawable.neiro_coin),
+                            contentDescription = null,
+                            modifier = Modifier
+                                .size(26.dp)
+                                .clip(CircleShape)
+                        )
+                    }
+                },
+                unitPill = "NEIRO",
+                unitBg = npn.neiroIconBg,
+                unitFg = npn.neiroIconFg,
+                value = stripUnit(state.neiroEarned, "NEIRO"),
+                label = "NEIRO earned",
+                caption = "Finalized fees",
+                onClick = onOpenWallet
             )
         }
 
-        // 4. Quick Action Row
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            FilledTonalButton(
-                onClick = callbacks::onFundSol,
-                shape = RoundedCornerShape(18.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ms_south_west),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text(
-                    text = if (state.walletCreated) "Fund" else "Start",
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            OutlinedButton(
-                onClick = callbacks::onWithdraw,
-                enabled = state.walletCreated,
-                shape = RoundedCornerShape(18.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ms_north_east),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Withdraw", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-            OutlinedButton(
-                onClick = callbacks::onOpenSwap,
-                enabled = state.walletCreated,
-                shape = RoundedCornerShape(18.dp),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                modifier = Modifier.weight(1f)
-            ) {
-                Icon(
-                    painter = painterResource(R.drawable.ms_swap_horiz),
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-                Text("Swap", maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
+        // 4. Google Wallet-style 4-Action Quick Grid
+        QuickActionsRow(
+            walletCreated = state.walletCreated,
+            onFund = callbacks::onFundSol,
+            onWithdraw = callbacks::onWithdraw,
+            onSwap = callbacks::onOpenSwap,
+            onReceive = callbacks::onOpenDepositQr
+        )
 
-        // 5. Network Listing Card
+        // 5. Google Play-style Network Listing Card
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -861,21 +940,22 @@ private fun NodeTab(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Network listing",
-                        style = MaterialTheme.typography.titleMedium
+                        text = "Your listing",
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() }
                     )
                     ListingStatusChip(badge = state.listingBadge)
                 }
 
                 if (state.showListingUrl && state.listingUrl.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(18.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
+                                .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -886,7 +966,7 @@ private fun NodeTab(
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                             }
-                            IconButton(
+                            Surface(
                                 onClick = {
                                     callbacks.onCopyUrl()
                                     copiedUrl = true
@@ -894,13 +974,19 @@ private fun NodeTab(
                                         delay(2000)
                                         copiedUrl = false
                                     }
-                                }
+                                },
+                                shape = CircleShape,
+                                color = if (copiedUrl) npn.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                                modifier = Modifier.size(38.dp)
                             ) {
-                                Icon(
-                                    painter = painterResource(if (copiedUrl) R.drawable.ms_check else R.drawable.ms_content_copy),
-                                    contentDescription = if (copiedUrl) "Copied URL" else "Copy URL",
-                                    tint = if (copiedUrl) npn.successText else MaterialTheme.colorScheme.primary
-                                )
+                                Box(contentAlignment = Alignment.Center) {
+                                    Icon(
+                                        painter = painterResource(if (copiedUrl) R.drawable.ms_check else R.drawable.ms_content_copy),
+                                        contentDescription = if (copiedUrl) "Copied URL" else "Copy URL",
+                                        tint = if (copiedUrl) npn.successText else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
                     }
@@ -918,9 +1004,14 @@ private fun NodeTab(
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         if (state.showReceiptButton) {
-                            OutlinedButton(
+                            FilledTonalButton(
                                 onClick = callbacks::onOpenReceipt,
                                 shape = CircleShape,
+                                colors = ButtonDefaults.filledTonalButtonColors(
+                                    containerColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
@@ -928,11 +1019,10 @@ private fun NodeTab(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(Modifier.width(6.dp))
+                                Spacer(Modifier.width(8.dp))
                                 Text(
                                     text = state.receiptButtonLabel,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -944,6 +1034,7 @@ private fun NodeTab(
                                     containerColor = MaterialTheme.colorScheme.errorContainer,
                                     contentColor = MaterialTheme.colorScheme.onErrorContainer
                                 ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
@@ -951,8 +1042,8 @@ private fun NodeTab(
                                     contentDescription = null,
                                     modifier = Modifier.size(18.dp)
                                 )
-                                Spacer(Modifier.width(6.dp))
-                                Text("Leave network", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Spacer(Modifier.width(8.dp))
+                                Text("Leave", maxLines = 1)
                             }
                         }
                     }
@@ -960,23 +1051,202 @@ private fun NodeTab(
             }
         }
 
-        Spacer(Modifier.height(8.dp))
+        Spacer(Modifier.height(6.dp))
     }
 }
 
 @Composable
-private fun HeroPill(text: String) {
+private fun HeroGlassPill(text: String) {
     val npn = LocalNpnColors.current
     Surface(
         shape = CircleShape,
-        color = npn.heroChipContainer,
-        contentColor = npn.heroSubtext
+        color = npn.heroGlass,
+        contentColor = npn.onHeroContainer
     ) {
         Text(
             text = text,
             style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
         )
+    }
+}
+
+@Composable
+private fun ExpressiveKpiTile(
+    modifier: Modifier,
+    containerColor: Color,
+    badgeContent: @Composable () -> Unit,
+    unitPill: String,
+    unitBg: Color,
+    unitFg: Color,
+    value: String,
+    label: String,
+    caption: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier,
+        onClick = onClick,
+        shape = RoundedCornerShape(26.dp),
+        color = containerColor
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                badgeContent()
+                Surface(
+                    shape = CircleShape,
+                    color = unitBg,
+                    contentColor = unitFg
+                ) {
+                    Text(
+                        text = unitPill,
+                        style = MaterialTheme.typography.labelSmall,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = value,
+                    style = MaterialTheme.typography.titleLarge.tabular().copy(
+                        fontSize = if (value.length > 10) 18.sp else 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = (-0.4).sp
+                    ),
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    softWrap = false,
+                    overflow = TextOverflow.Clip
+                )
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = caption,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickActionsRow(
+    walletCreated: Boolean,
+    onFund: () -> Unit,
+    onWithdraw: () -> Unit,
+    onSwap: () -> Unit,
+    onReceive: () -> Unit
+) {
+    val npn = LocalNpnColors.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        QuickActionSquircle(
+            modifier = Modifier.weight(1f),
+            label = if (walletCreated) "Fund" else "Start",
+            icon = R.drawable.ms_south_west,
+            wellBg = npn.solIconBg,
+            wellFg = npn.solIconFg,
+            enabled = true,
+            onClick = onFund
+        )
+        QuickActionSquircle(
+            modifier = Modifier.weight(1f),
+            label = "Withdraw",
+            icon = R.drawable.ms_north_east,
+            wellBg = npn.withdrawWellBg,
+            wellFg = npn.withdrawWellFg,
+            enabled = walletCreated,
+            onClick = onWithdraw
+        )
+        QuickActionSquircle(
+            modifier = Modifier.weight(1f),
+            label = "Swap",
+            icon = R.drawable.ms_swap_horiz,
+            wellBg = npn.swapWellBg,
+            wellFg = npn.swapWellFg,
+            enabled = walletCreated,
+            onClick = onSwap
+        )
+        QuickActionSquircle(
+            modifier = Modifier.weight(1f),
+            label = "Receive",
+            icon = R.drawable.ms_qr_code,
+            wellBg = MaterialTheme.colorScheme.secondaryContainer,
+            wellFg = MaterialTheme.colorScheme.onSecondaryContainer,
+            enabled = walletCreated,
+            onClick = onReceive
+        )
+    }
+}
+
+@Composable
+private fun QuickActionSquircle(
+    modifier: Modifier,
+    label: String,
+    icon: Int,
+    wellBg: Color,
+    wellFg: Color,
+    enabled: Boolean,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = modifier,
+        onClick = onClick,
+        enabled = enabled,
+        shape = RoundedCornerShape(22.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(vertical = 12.dp, horizontal = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(44.dp)
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(if (enabled) wellBg else MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    painter = painterResource(icon),
+                    contentDescription = label,
+                    tint = if (enabled) wellFg else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelMedium,
+                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                maxLines = 1
+            )
+        }
     }
 }
 
@@ -992,83 +1262,8 @@ private fun ListingStatusChip(badge: String) {
         Text(
             text = badge,
             style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
         )
-    }
-}
-
-@Composable
-private fun MetricCard(
-    modifier: Modifier,
-    label: String,
-    value: String,
-    caption: String,
-    showRefresh: Boolean,
-    refreshing: Boolean,
-    onRefresh: () -> Unit
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (showRefresh) {
-                    IconButton(
-                        onClick = onRefresh,
-                        enabled = !refreshing,
-                        modifier = Modifier.size(28.dp)
-                    ) {
-                        if (refreshing) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(16.dp),
-                                strokeWidth = 2.dp
-                            )
-                        } else {
-                            Icon(
-                                painter = painterResource(R.drawable.ms_refresh),
-                                contentDescription = "Refresh balances",
-                                modifier = Modifier.size(18.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-                }
-            }
-            Text(
-                text = value,
-                style = MaterialTheme.typography.titleLarge.tabular(),
-                fontWeight = FontWeight.Bold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-            Text(
-                text = caption,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
     }
 }
 
@@ -1084,20 +1279,20 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Expressive Balance Card
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = npn.heroContainer,
-            contentColor = npn.onHeroContainer,
-            border = BorderStroke(1.dp, npn.heroBorder)
+        // 1. Google Wallet-style Layered Operator Card
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(32.dp))
+                .npnHeroBackdrop(npn)
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1121,78 +1316,95 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                                 style = MaterialTheme.typography.titleMedium,
                                 color = npn.onHeroContainer
                             )
-                            val custody = state.shortCustody()
-                            if (custody.isNotEmpty()) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ms_shield),
-                                        contentDescription = null,
-                                        tint = npn.heroAccent,
-                                        modifier = Modifier.size(14.dp)
-                                    )
-                                    Text(
-                                        text = "$custody hardware key",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = npn.heroAccent
-                                    )
-                                }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ms_shield),
+                                    contentDescription = null,
+                                    tint = npn.heroAccent,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Text(
+                                    text = "Protected on Seeker",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = npn.heroAccent
+                                )
                             }
                         }
                     }
 
-                    IconButton(
-                        onClick = callbacks::onRefreshBalances,
-                        enabled = !state.refreshingBalances && state.walletCreated
-                    ) {
-                        if (state.refreshingBalances) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = npn.heroAccent
-                            )
-                        } else {
+                    if (state.walletCreated) {
+                        Surface(
+                            onClick = callbacks::onOpenDepositQr,
+                            shape = CircleShape,
+                            color = npn.heroGlass,
+                            contentColor = npn.onHeroContainer
+                        ) {
                             Icon(
-                                painter = painterResource(R.drawable.ms_refresh),
-                                contentDescription = "Refresh balances",
-                                tint = npn.heroSubtext
+                                painter = painterResource(R.drawable.ms_qr_code),
+                                contentDescription = "Show deposit QR",
+                                modifier = Modifier.padding(10.dp).size(20.dp)
                             )
                         }
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = "SOL OPERATING BALANCE",
                             style = MaterialTheme.typography.labelSmall,
                             color = npn.heroSubtext
                         )
-                        Text(
-                            text = state.solBalance,
-                            style = MaterialTheme.typography.headlineMedium.tabular(),
-                            color = npn.onHeroContainer
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stripUnit(state.solBalance, "SOL"),
+                                style = MaterialTheme.typography.headlineLarge.tabular(),
+                                color = npn.onHeroContainer,
+                                modifier = Modifier.alignByBaseline()
+                            )
+                            Text(
+                                text = "SOL",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = npn.heroSubtext,
+                                modifier = Modifier.alignByBaseline()
+                            )
+                        }
                     }
-                    HorizontalDivider(color = npn.heroBorder)
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+
+                    HorizontalDivider(color = npn.heroGlassBorder)
+
+                    Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
                             text = "NEIRO AVAILABLE TO WITHDRAW",
                             style = MaterialTheme.typography.labelSmall,
                             color = npn.heroSubtext
                         )
-                        Text(
-                            text = state.neiroWithdrawable,
-                            style = MaterialTheme.typography.headlineSmall.tabular(),
-                            color = npn.heroAccent
-                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = stripUnit(state.neiroWithdrawable, "NEIRO"),
+                                style = MaterialTheme.typography.headlineMedium.tabular(),
+                                color = npn.heroAccent,
+                                modifier = Modifier.alignByBaseline()
+                            )
+                            Text(
+                                text = "NEIRO",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = npn.heroAccent.copy(alpha = 0.85f),
+                                modifier = Modifier.alignByBaseline()
+                            )
+                        }
                     }
                 }
 
                 if (state.payerAddress.isNotBlank()) {
-                    val shortAddr = if (state.payerAddress.length < 12) state.payerAddress
+                    val shortAddr = if (state.payerAddress.length < 14) state.payerAddress
                     else "${state.payerAddress.take(6)}…${state.payerAddress.takeLast(6)}"
                     Surface(
                         onClick = {
@@ -1204,7 +1416,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                             }
                         },
                         shape = CircleShape,
-                        color = npn.heroChipContainer,
+                        color = Color.Black.copy(alpha = 0.24f),
                         contentColor = npn.onHeroContainer
                     ) {
                         Row(
@@ -1228,55 +1440,24 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
             }
         }
 
-        // 2. 4-Action Quick Bar
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            WalletActionTile(
-                modifier = Modifier.weight(1f),
-                label = if (state.walletCreated) "Fund" else "Start",
-                icon = R.drawable.ms_south_west,
-                enabled = true,
-                highlighted = true,
-                onClick = callbacks::onFundSol
-            )
-            WalletActionTile(
-                modifier = Modifier.weight(1f),
-                label = "Withdraw",
-                icon = R.drawable.ms_north_east,
-                enabled = state.walletCreated,
-                highlighted = false,
-                onClick = callbacks::onWithdraw
-            )
-            WalletActionTile(
-                modifier = Modifier.weight(1f),
-                label = "Swap",
-                icon = R.drawable.ms_swap_horiz,
-                enabled = state.walletCreated,
-                highlighted = false,
-                onClick = callbacks::onOpenSwap
-            )
-            WalletActionTile(
-                modifier = Modifier.weight(1f),
-                label = "QR",
-                icon = R.drawable.ms_qr_code,
-                enabled = state.walletCreated,
-                highlighted = false,
-                onClick = callbacks::onOpenDepositQr
-            )
-        }
+        // 2. Vibrant 4-Action Quick Bar
+        QuickActionsRow(
+            walletCreated = state.walletCreated,
+            onFund = callbacks::onFundSol,
+            onWithdraw = callbacks::onWithdraw,
+            onSwap = callbacks::onOpenSwap,
+            onReceive = callbacks::onOpenDepositQr
+        )
 
         // 3. Full Monospace Deposit Address Card
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
+                    .padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
@@ -1285,7 +1466,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                 )
                 if (state.payerAddress.isNotBlank()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
                         SelectionContainer {
@@ -1322,7 +1503,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                             Spacer(Modifier.width(8.dp))
                             Text(if (copiedFull) "Copied" else "Copy")
                         }
-                        OutlinedButton(
+                        FilledTonalButton(
                             onClick = callbacks::onOpenDepositQr,
                             shape = CircleShape,
                             modifier = Modifier.weight(1f)
@@ -1338,7 +1519,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                     }
                 } else {
                     Text(
-                        text = "Start the operator on the Node tab to generate your hardware-backed Solana wallet.",
+                        text = "Start the operator on the Node tab to generate your Seeker hardware Solana wallet.",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1346,110 +1527,93 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
             }
         }
 
-        // 4. Custody & Security Info Card
+        // 4. Device Security Card
         Surface(
-            shape = RoundedCornerShape(24.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            shape = RoundedCornerShape(28.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerLow
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(18.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Icon(
-                        painter = painterResource(R.drawable.ms_shield),
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = "Hardware-backed custody",
-                        style = MaterialTheme.typography.titleMedium
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(npn.solIconBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(R.drawable.ms_shield),
+                            contentDescription = null,
+                            tint = npn.solIconFg,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+                    Column {
+                        Text(
+                            text = "On-device hardware key",
+                            style = MaterialTheme.typography.titleMedium
+                        )
+                        Text(
+                            text = "Non-exportable Ed25519 key on Seeker",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
                 Text(
-                    text = if (state.storageProtection.isNotBlank()) {
-                        "Protected by Android Keystore (${state.storageProtection}). The Ed25519 signing key never leaves this device. Withdrawals, swaps, and listing changes require biometric or device-credential approval."
-                    } else {
-                        "Your operator key is generated directly inside Android Keystore hardware (StrongBox or TEE) and cannot be exported."
-                    },
+                    text = "Your operator key stays inside this device's hardware security module and never leaves the phone. Withdrawals, swaps, and listing changes require biometric or PIN confirmation.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (state.walletCreated) {
-                    OutlinedButton(
+                    Surface(
                         onClick = callbacks::onCopyActivePayer,
-                        shape = CircleShape,
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(18.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh
                     ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ms_content_copy),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Verify & copy active fee payer")
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    painter = painterResource(R.drawable.ms_content_copy),
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Text(
+                                    text = "Verify & copy active fee payer",
+                                    style = MaterialTheme.typography.labelLarge
+                                )
+                            }
+                            Icon(
+                                painter = painterResource(R.drawable.ms_chevron_right),
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        Spacer(Modifier.height(8.dp))
-    }
-}
-
-@Composable
-private fun WalletActionTile(
-    modifier: Modifier,
-    label: String,
-    icon: Int,
-    enabled: Boolean,
-    highlighted: Boolean,
-    onClick: () -> Unit
-) {
-    val container = when {
-        !enabled -> MaterialTheme.colorScheme.surfaceContainer
-        highlighted -> MaterialTheme.colorScheme.secondaryContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
-    }
-    val content = when {
-        !enabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-        highlighted -> MaterialTheme.colorScheme.onSecondaryContainer
-        else -> MaterialTheme.colorScheme.onSurface
-    }
-    Surface(
-        modifier = modifier,
-        onClick = onClick,
-        enabled = enabled,
-        shape = RoundedCornerShape(20.dp),
-        color = container,
-        contentColor = content,
-        border = if (highlighted) null else BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(vertical = 14.dp, horizontal = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            Icon(
-                painter = painterResource(icon),
-                contentDescription = label,
-                modifier = Modifier.size(22.dp)
-            )
-            Text(
-                text = label,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
+        Spacer(Modifier.height(6.dp))
     }
 }
 
@@ -1467,20 +1631,20 @@ private fun SettingsTab(
         state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         // Optional Custom TOML active banner
         if (!formEnabled) {
             item(key = "custom-toml-banner") {
                 Surface(
-                    shape = RoundedCornerShape(24.dp),
+                    shape = RoundedCornerShape(26.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer,
                     contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                 ) {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(18.dp),
+                            .padding(20.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
@@ -1508,7 +1672,12 @@ private fun SettingsTab(
 
         // Card 1: Customer Pricing
         item(key = "pricing") {
-            SettingsCard(title = "Customer pricing") {
+            ExpressiveSettingsGroup(
+                title = "Customer pricing",
+                icon = R.drawable.ms_swap_horiz,
+                iconBg = npn.neiroIconBg,
+                iconFg = npn.neiroIconFg
+            ) {
                 val modes = listOf("margin" to "Margin", "fixed" to "Fixed", "free" to "Free")
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     modes.forEachIndexed { index, (key, label) ->
@@ -1542,6 +1711,7 @@ private fun SettingsTab(
                                     label = { Text("Markup on network cost (%)") },
                                     suffix = { Text("%") },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                                     modifier = Modifier.fillMaxWidth()
@@ -1560,6 +1730,7 @@ private fun SettingsTab(
                                     label = { Text("Customer fee") },
                                     suffix = { Text("NEIRO") },
                                     singleLine = true,
+                                    shape = RoundedCornerShape(16.dp),
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                                     modifier = Modifier.fillMaxWidth()
@@ -1567,7 +1738,7 @@ private fun SettingsTab(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .clip(RoundedCornerShape(16.dp))
                                         .clickable(enabled = formEnabled) { state.strictFee = !state.strictFee }
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1613,7 +1784,12 @@ private fun SettingsTab(
 
         // Card 2: Signing Policy & Limits
         item(key = "policy") {
-            SettingsCard(title = "Signing policy & limits") {
+            ExpressiveSettingsGroup(
+                title = "Signing policy & limits",
+                icon = R.drawable.ms_shield,
+                iconBg = npn.solIconBg,
+                iconFg = npn.solIconFg
+            ) {
                 OutlinedTextField(
                     value = state.capSol,
                     onValueChange = { state.capSol = it },
@@ -1621,6 +1797,7 @@ private fun SettingsTab(
                     label = { Text("Max network fee (SOL)") },
                     suffix = { Text("SOL") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                     supportingText = {
@@ -1636,6 +1813,7 @@ private fun SettingsTab(
                     label = { Text("Request limit (calls/sec)") },
                     suffix = { if (formEnabled) Text("/sec") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                     supportingText = {
@@ -1645,13 +1823,13 @@ private fun SettingsTab(
                 )
 
                 Surface(
-                    shape = RoundedCornerShape(14.dp),
+                    shape = RoundedCornerShape(16.dp),
                     color = MaterialTheme.colorScheme.surfaceContainerHigh
                 ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(12.dp),
+                            .padding(14.dp),
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalAlignment = Alignment.Top
                     ) {
@@ -1677,17 +1855,20 @@ private fun SettingsTab(
 
         // Card 3: Network & RPC
         item(key = "network") {
-            SettingsCard(
+            ExpressiveSettingsGroup(
                 title = "Network & RPC",
+                icon = R.drawable.ms_dns,
+                iconBg = npn.withdrawWellBg,
+                iconFg = npn.withdrawWellFg,
                 badge = {
-                    val isManaged = state.isManagedRpcSelected()
+                    val isBuiltIn = state.isBuiltInRpcSelected()
                     Surface(
                         shape = CircleShape,
-                        color = if (isManaged) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = if (isManaged) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (isBuiltIn) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = if (isBuiltIn) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                     ) {
                         Text(
-                            text = if (isManaged) "Managed RPC" else "Custom RPC",
+                            text = if (isBuiltIn) "NeiroPay RPC" else "Custom",
                             style = MaterialTheme.typography.labelMedium,
                             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
@@ -1700,6 +1881,7 @@ private fun SettingsTab(
                     label = { Text("Solana HTTPS RPC URL") },
                     placeholder = { Text("https://mainnet.example.com") },
                     singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     visualTransformation = if (showRpcUrl) VisualTransformation.None else PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(
                         keyboardType = KeyboardType.Uri,
@@ -1716,28 +1898,25 @@ private fun SettingsTab(
                     supportingText = {
                         Text(
                             if (state.isOfficialRelease) {
-                                "Managed RPC is included for official releases on verified Seekers, or enter any HTTPS mainnet RPC."
+                                "Built-in NeiroPay RPC is included for official releases on verified Seekers, or enter any HTTPS mainnet RPC."
                             } else {
-                                "Community builds require your own HTTPS Solana mainnet RPC endpoint."
+                                "Community builds can configure any HTTPS Solana mainnet RPC endpoint."
                             }
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (state.isOfficialRelease && !state.isManagedRpcSelected()) {
+                if (state.isOfficialRelease && !state.isBuiltInRpcSelected()) {
                     AssistChip(
-                        onClick = callbacks::onResetManagedRpc,
-                        label = { Text("Reset to Managed RPC") },
-                        colors = AssistChipDefaults.assistChipColors(
-                            leadingIconContentColor = MaterialTheme.colorScheme.primary
-                        )
+                        onClick = callbacks::onResetBuiltInRpc,
+                        label = { Text("Use NeiroPay RPC") }
                     )
                 }
 
-                if (!state.isOfficialRelease && state.isManagedRpcSelected()) {
+                if (!state.isOfficialRelease && state.isBuiltInRpcSelected()) {
                     Surface(
-                        shape = RoundedCornerShape(14.dp),
+                        shape = RoundedCornerShape(16.dp),
                         color = npn.warningContainer,
                         contentColor = npn.onWarningContainer
                     ) {
@@ -1754,7 +1933,7 @@ private fun SettingsTab(
                                 modifier = Modifier.size(18.dp)
                             )
                             Text(
-                                text = "Enter your own HTTPS mainnet RPC URL before starting.",
+                                text = "Enter your own HTTPS mainnet RPC URL if the gateway rejects community builds.",
                                 style = MaterialTheme.typography.bodySmall
                             )
                         }
@@ -1778,12 +1957,12 @@ private fun SettingsTab(
                         Text(
                             text = "price.neiropay.app",
                             style = MaterialTheme.typography.labelMedium.mono(),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                         )
                     }
                 }
 
-                OutlinedButton(
+                FilledTonalButton(
                     onClick = callbacks::onVerifyMainnet,
                     enabled = state.verifyMainnetResult.status != DiagStatus.Running,
                     shape = CircleShape,
@@ -1812,7 +1991,12 @@ private fun SettingsTab(
 
         // Card 4: Diagnostics
         item(key = "diagnostics") {
-            SettingsCard(title = "Diagnostics") {
+            ExpressiveSettingsGroup(
+                title = "Diagnostics",
+                icon = R.drawable.ms_bolt,
+                iconBg = npn.swapWellBg,
+                iconFg = npn.swapWellFg
+            ) {
                 DiagnosticRow(
                     title = "Check Solana RPC",
                     subtitle = if (state.operatorRunningForProbe) "Request live blockhash through Kora" else "Start operator to probe local Kora",
@@ -1820,7 +2004,7 @@ private fun SettingsTab(
                     enabled = state.operatorRunningForProbe && state.diagRpc.status != DiagStatus.Running,
                     onClick = callbacks::onCheckRpc
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
                     title = "Check NEIRO price",
                     subtitle = "Query price.neiropay.app oracle",
@@ -1828,7 +2012,7 @@ private fun SettingsTab(
                     enabled = state.diagPrice.status != DiagStatus.Running,
                     onClick = callbacks::onCheckPrice
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
                     title = "Test NEIRO fee quote",
                     subtitle = if (state.operatorRunningForProbe) "Simulate read-only fee estimate" else "Start operator to test live quotes",
@@ -1836,10 +2020,10 @@ private fun SettingsTab(
                     enabled = state.operatorRunningForProbe && state.diagQuote.status != DiagStatus.Running,
                     onClick = callbacks::onTestFeeQuote
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
-                    title = "Test mainnet & hardware signer",
-                    subtitle = "Verify mainnet genesis + Ed25519 Keystore sign",
+                    title = "Test mainnet & Seeker signer",
+                    subtitle = "Verify mainnet genesis + hardware key sign",
                     result = state.diagDevice,
                     enabled = state.diagDevice.status != DiagStatus.Running,
                     onClick = callbacks::onTestDevice
@@ -1849,7 +2033,12 @@ private fun SettingsTab(
 
         // Card 5: Advanced & Background
         item(key = "advanced") {
-            SettingsCard(title = "Advanced & background") {
+            ExpressiveSettingsGroup(
+                title = "Advanced & background",
+                icon = R.drawable.ms_code,
+                iconBg = MaterialTheme.colorScheme.secondaryContainer,
+                iconFg = MaterialTheme.colorScheme.onSecondaryContainer
+            ) {
                 Text(
                     text = "Starting the operator keeps it active in the background and resumes after reboot and first unlock. Stopping clears the restart session.",
                     style = MaterialTheme.typography.bodySmall,
@@ -1861,21 +2050,21 @@ private fun SettingsTab(
                     icon = R.drawable.ms_bolt,
                     onClick = callbacks::onOpenBatterySettings
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
                     title = "Copy AI operator brief",
                     subtitle = "Copy current policy prompt for your AI assistant",
                     icon = R.drawable.ms_content_copy,
                     onClick = callbacks::onCopyAiBrief
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
                     title = "Edit full Kora TOML",
                     subtitle = if (formEnabled) "Customize raw Kora 3.0 configuration" else "Editing custom TOML override",
                     icon = R.drawable.ms_code,
                     onClick = callbacks::onOpenTomlEditor
                 )
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
                     title = "Load Bunny preset",
                     subtitle = "Broad program policy · 0.25 SOL allowance",
@@ -1896,7 +2085,8 @@ private fun SettingsTab(
             ) {
                 Text(
                     text = if (state.isActive) "Apply & restart" else "Apply settings",
-                    style = MaterialTheme.typography.titleMedium
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
                 )
             }
             Spacer(Modifier.height(12.dp))
@@ -1905,32 +2095,53 @@ private fun SettingsTab(
 }
 
 @Composable
-private fun SettingsCard(
+private fun ExpressiveSettingsGroup(
     title: String,
+    icon: Int,
+    iconBg: Color,
+    iconFg: Color,
     badge: (@Composable () -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     Surface(
-        shape = RoundedCornerShape(24.dp),
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+        shape = RoundedCornerShape(28.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.semantics { heading() }
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(iconBg),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            painter = painterResource(icon),
+                            contentDescription = null,
+                            tint = iconFg,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.semantics { heading() }
+                    )
+                }
                 if (badge != null) badge()
             }
             content()
@@ -1950,7 +2161,7 @@ private fun DiagnosticRow(
     Column(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(enabled = enabled, onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -1989,7 +2200,7 @@ private fun DiagnosticRow(
                             Text(
                                 text = "${result.latencyMs} ms",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -2013,7 +2224,7 @@ private fun DiagnosticRow(
                             Text(
                                 text = "${result.latencyMs} ms",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                             )
                         }
                     }
@@ -2052,11 +2263,11 @@ private fun DiagResultBanner(result: DiagResult) {
         DiagStatus.Fail -> MaterialTheme.colorScheme.onErrorContainer
         else -> MaterialTheme.colorScheme.onSurfaceVariant
     }
-    Surface(shape = RoundedCornerShape(12.dp), color = bg, contentColor = fg) {
+    Surface(shape = RoundedCornerShape(14.dp), color = bg, contentColor = fg) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
+                .padding(horizontal = 12.dp, vertical = 9.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -2088,18 +2299,26 @@ private fun SettingsActionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(RoundedCornerShape(16.dp))
             .clickable(onClick = onClick)
             .padding(vertical = 8.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        Icon(
-            painter = painterResource(icon),
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(20.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                painter = painterResource(icon),
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = title,
@@ -2145,6 +2364,7 @@ private fun TomlEditorDialog(
                     textStyle = MaterialTheme.typography.bodySmall.mono(),
                     minLines = 8,
                     maxLines = 14,
+                    shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
