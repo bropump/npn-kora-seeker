@@ -37,10 +37,9 @@ import org.json.JSONObject;
 public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private SharedPreferences prefs;
     private MainScreenState uiState;
-    private static final long BALANCE_REFRESH_MS = 120_000L;
     private boolean readingBalance;
     private String publishedUrl;
-    private long nextBalance;
+    private boolean balanceRefreshRequested = true;
     private boolean autoSetup;
     private boolean wasRunning;
     private boolean setupNeedsSol;
@@ -55,7 +54,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newCachedThreadPool();
 
-    private void refreshSoon() { nextBalance = 0; }
+    private void refreshSoon() { balanceRefreshRequested = true; }
 
     private String defaultRpc() {
         String rpc = BuildTrust.defaultRpc(this);
@@ -507,7 +506,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         }
         readingBalance = true;
         if (userPull) uiState.setRefreshingBalances(true);
-        nextBalance = SystemClock.elapsedRealtime() + BALANCE_REFRESH_MS;
+        balanceRefreshRequested = false;
 
         io.execute(() -> {
             String sol = "Unavailable", held = "Unavailable", earned = "Unavailable";
@@ -918,7 +917,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         uiState.setStorageProtection(info.optString("storage"));
                         uiState.setWalletCreated(!payer.isEmpty());
 
-                        if (info.has("payer") && SystemClock.elapsedRealtime() >= nextBalance) readBalance(false);
+                        if (info.has("payer") && balanceRefreshRequested) readBalance(false);
 
                         setupNeedsSol = needsSol;
                         uiState.setSetupActionNeedsSol(needsSol);
@@ -939,7 +938,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     });
                 });
             }
-            ui.postDelayed(this, 1500);
+            ui.postDelayed(this, 3000);
         }
     };
 

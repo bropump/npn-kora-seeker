@@ -207,11 +207,22 @@ impl ManagedRpc {
     }
 }
 
+fn strip_null_options(params: &mut Value) {
+    if let Some(arr) = params.as_array_mut() {
+        if let Some(Value::Object(obj)) = arr.last_mut() {
+            obj.retain(|_, v| !v.is_null());
+        }
+    } else if let Some(obj) = params.as_object_mut() {
+        obj.retain(|_, v| !v.is_null());
+    }
+}
+
 #[async_trait]
 impl RpcSender for ManagedRpc {
     async fn send(&self, request: RpcRequest, params: Value) -> Result<Value> {
         let started = Instant::now();
-        let params = if params.is_null() { json!([]) } else { params };
+        let mut params = if params.is_null() { json!([]) } else { params };
+        strip_null_options(&mut params);
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": request.as_str(), "params": params}).to_string();
         let response = tokio::task::spawn_blocking(move || -> anyhow::Result<Value> {
             let (vm, class) = crate::PRICE_JVM.get().ok_or_else(|| anyhow::anyhow!("Android transport unavailable"))?;
