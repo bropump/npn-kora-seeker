@@ -13,7 +13,7 @@ if (!(rawAppId ==~ /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/)) {
     throw new GradleException("Invalid npnApplicationId / NPN_APPLICATION_ID: '${rawAppId}'")
 }
 
-def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '26').toString().trim()
+def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '27').toString().trim()
 int appVersionCode
 try {
     appVersionCode = Integer.parseInt(rawVersionCode)
@@ -24,7 +24,7 @@ if (appVersionCode <= 0) {
     throw new GradleException("Invalid npnVersionCode / NPN_VERSION_CODE (must be > 0): '${rawVersionCode}'")
 }
 
-def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.22.2').toString().trim()
+def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.22.3').toString().trim()
 if (appVersionName.isEmpty() || appVersionName.contains('"') || appVersionName.contains('\n') || appVersionName.contains('\r')) {
     throw new GradleException("Invalid npnVersionName / NPN_VERSION_NAME: '${appVersionName}'")
 }
