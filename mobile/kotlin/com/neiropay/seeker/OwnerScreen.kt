@@ -255,13 +255,6 @@ private fun OwnerScreenRoot(state: OwnerScreenState, callbacks: OwnerScreenCallb
     state.confirmDialog?.let { dialog ->
         AlertDialog(
             onDismissRequest = callbacks::onConfirmDialogDismiss,
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.ms_shield),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            },
             title = { Text(dialog.title) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -446,7 +439,7 @@ private fun TransferFormContent(
         // 3. Visual Route Card (From -> To)
         val fromTitle = if (state.fund) "External wallet" else "Operator wallet"
         val fromValue = if (state.fund) {
-            if (state.connectedAddress.isEmpty()) "Choose in Seeker Wallet" else shortOwnerKey(state.connectedAddress)
+            if (state.connectedAddress.isEmpty()) "Select wallet" else shortOwnerKey(state.connectedAddress)
         } else {
             shortOwnerKey(state.payerAddress)
         }
@@ -454,7 +447,7 @@ private fun TransferFormContent(
         val toValue = if (state.fund) {
             shortOwnerKey(state.payerAddress)
         } else {
-            if (state.connectedAddress.isEmpty()) "Choose in Seeker Wallet" else shortOwnerKey(state.connectedAddress)
+            if (state.connectedAddress.isEmpty()) "Select wallet" else shortOwnerKey(state.connectedAddress)
         }
 
         Surface(
@@ -702,7 +695,7 @@ private fun DepositQrContent(
         }
 
         Text(
-            text = "Send SOL on Solana mainnet to fund your operator wallet. This page closes automatically once funds arrive.",
+            text = "Send SOL on Solana mainnet.",
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )

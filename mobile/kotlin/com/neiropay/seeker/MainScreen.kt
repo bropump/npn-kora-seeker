@@ -190,8 +190,6 @@ internal class MainScreenState {
         snackbarNonce++
     }
 
-    fun custodyLabel(): String = if (walletCreated || storageProtection.isNotBlank()) "Seeker hardware" else ""
-
     fun pricingBadge(): String {
         if (customToml.isNotBlank()) return "Custom policy"
         return when (priceMode) {
@@ -702,10 +700,6 @@ private fun NodeTab(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     HeroGlassPill(text = state.rpcModeLabel())
-                    val custody = state.custodyLabel()
-                    if (custody.isNotEmpty()) {
-                        HeroGlassPill(text = custody)
-                    }
                     if (state.isCustomPackage) {
                         HeroGlassPill(text = "Community build")
                     }
@@ -878,7 +872,6 @@ private fun NodeTab(
                 unitFg = npn.solIconFg,
                 value = stripUnit(state.solBalance, "SOL"),
                 label = "Operator SOL",
-                caption = "Operating gas",
                 onClick = onOpenWallet
             )
 
@@ -909,7 +902,6 @@ private fun NodeTab(
                 unitFg = npn.neiroIconFg,
                 value = stripUnit(state.neiroEarned, "NEIRO"),
                 label = "NEIRO earned",
-                caption = "Finalized fees",
                 onClick = onOpenWallet
             )
         }
@@ -1081,7 +1073,6 @@ private fun ExpressiveKpiTile(
     unitFg: Color,
     value: String,
     label: String,
-    caption: String,
     onClick: () -> Unit
 ) {
     Surface(
@@ -1118,7 +1109,7 @@ private fun ExpressiveKpiTile(
 
             Spacer(Modifier.height(14.dp))
 
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Text(
                     text = value,
                     style = MaterialTheme.typography.titleLarge.tabular().copy(
@@ -1133,13 +1124,6 @@ private fun ExpressiveKpiTile(
                 )
                 Text(
                     text = label,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = caption,
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
@@ -1271,8 +1255,7 @@ private fun ListingStatusChip(badge: String) {
 private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
     val npn = LocalNpnColors.current
     val scope = rememberCoroutineScope()
-    var copiedChip by remember { mutableStateOf(false) }
-    var copiedFull by remember { mutableStateOf(false) }
+    var copiedAddr by remember { mutableStateOf(false) }
 
     Column(
         modifier = Modifier
@@ -1281,7 +1264,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Google Wallet-style Layered Operator Card
+        // 1. Operator Wallet Card (single source of truth for balances & address copy)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1295,66 +1278,27 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Image(
-                            painter = painterResource(R.drawable.neiro_coin),
-                            contentDescription = "NEIRO",
-                            modifier = Modifier
-                                .size(42.dp)
-                                .clip(CircleShape)
-                        )
-                        Column {
-                            Text(
-                                text = "Operator Wallet",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = npn.onHeroContainer
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(5.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ms_shield),
-                                    contentDescription = null,
-                                    tint = npn.heroAccent,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = "Protected on Seeker",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    color = npn.heroAccent
-                                )
-                            }
-                        }
-                    }
-
-                    if (state.walletCreated) {
-                        Surface(
-                            onClick = callbacks::onOpenDepositQr,
-                            shape = CircleShape,
-                            color = npn.heroGlass,
-                            contentColor = npn.onHeroContainer
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ms_qr_code),
-                                contentDescription = "Show deposit QR",
-                                modifier = Modifier.padding(10.dp).size(20.dp)
-                            )
-                        }
-                    }
+                    Image(
+                        painter = painterResource(R.drawable.neiro_coin),
+                        contentDescription = "NEIRO",
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                    )
+                    Text(
+                        text = "Operator Wallet",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = npn.onHeroContainer
+                    )
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "SOL OPERATING BALANCE",
+                            text = "SOL BALANCE",
                             style = MaterialTheme.typography.labelSmall,
                             color = npn.heroSubtext
                         )
@@ -1380,7 +1324,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
 
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "NEIRO AVAILABLE TO WITHDRAW",
+                            text = "NEIRO AVAILABLE",
                             style = MaterialTheme.typography.labelSmall,
                             color = npn.heroSubtext
                         )
@@ -1404,43 +1348,50 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                 }
 
                 if (state.payerAddress.isNotBlank()) {
-                    val shortAddr = if (state.payerAddress.length < 14) state.payerAddress
-                    else "${state.payerAddress.take(6)}…${state.payerAddress.takeLast(6)}"
                     Surface(
                         onClick = {
                             callbacks.onCopyAddress()
-                            copiedChip = true
+                            copiedAddr = true
                             scope.launch {
                                 delay(2000)
-                                copiedChip = false
+                                copiedAddr = false
                             }
                         },
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(18.dp),
                         color = Color.Black.copy(alpha = 0.24f),
                         contentColor = npn.onHeroContainer
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = shortAddr,
-                                style = MaterialTheme.typography.labelLarge.mono()
+                                text = state.payerAddress,
+                                style = MaterialTheme.typography.bodySmall.mono(),
+                                modifier = Modifier.weight(1f)
                             )
                             Icon(
-                                painter = painterResource(if (copiedChip) R.drawable.ms_check else R.drawable.ms_content_copy),
-                                contentDescription = "Copy address",
+                                painter = painterResource(if (copiedAddr) R.drawable.ms_check else R.drawable.ms_content_copy),
+                                contentDescription = if (copiedAddr) "Copied" else "Copy address",
                                 tint = npn.heroAccent,
-                                modifier = Modifier.size(16.dp)
+                                modifier = Modifier.size(18.dp)
                             )
                         }
                     }
+                } else {
+                    Text(
+                        text = "Start the operator on the Node tab to create your wallet.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = npn.heroSubtext
+                    )
                 }
             }
         }
 
-        // 2. Vibrant 4-Action Quick Bar
+        // 2. 4-Action Quick Bar (Fund / Withdraw / Swap / Receive QR)
         QuickActionsRow(
             walletCreated = state.walletCreated,
             onFund = callbacks::onFundSol,
@@ -1448,170 +1399,6 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
             onSwap = callbacks::onOpenSwap,
             onReceive = callbacks::onOpenDepositQr
         )
-
-        // 3. Full Monospace Deposit Address Card
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Text(
-                    text = "Deposit address",
-                    style = MaterialTheme.typography.titleMedium
-                )
-                if (state.payerAddress.isNotBlank()) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        SelectionContainer {
-                            Text(
-                                text = state.payerAddress,
-                                style = MaterialTheme.typography.bodyMedium.mono(),
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(14.dp)
-                            )
-                        }
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Button(
-                            onClick = {
-                                callbacks.onCopyAddress()
-                                copiedFull = true
-                                scope.launch {
-                                    delay(2000)
-                                    copiedFull = false
-                                }
-                            },
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                painter = painterResource(if (copiedFull) R.drawable.ms_check else R.drawable.ms_content_copy),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text(if (copiedFull) "Copied" else "Copy")
-                        }
-                        FilledTonalButton(
-                            onClick = callbacks::onOpenDepositQr,
-                            shape = CircleShape,
-                            modifier = Modifier.weight(1f)
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ms_qr_code),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(8.dp))
-                            Text("Show QR")
-                        }
-                    }
-                } else {
-                    Text(
-                        text = "Start the operator on the Node tab to generate your Seeker hardware Solana wallet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            }
-        }
-
-        // 4. Device Security Card
-        Surface(
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(npn.solIconBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ms_shield),
-                            contentDescription = null,
-                            tint = npn.solIconFg,
-                            modifier = Modifier.size(20.dp)
-                        )
-                    }
-                    Column {
-                        Text(
-                            text = "On-device hardware key",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                        Text(
-                            text = "Non-exportable Ed25519 key on Seeker",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
-                Text(
-                    text = "Your operator key stays inside this device's hardware security module and never leaves the phone. Withdrawals, swaps, and listing changes require biometric or PIN confirmation.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                if (state.walletCreated) {
-                    Surface(
-                        onClick = callbacks::onCopyActivePayer,
-                        shape = RoundedCornerShape(18.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 14.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    painter = painterResource(R.drawable.ms_content_copy),
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                                Text(
-                                    text = "Verify & copy active fee payer",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
-                            }
-                            Icon(
-                                painter = painterResource(R.drawable.ms_chevron_right),
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
 
         Spacer(Modifier.height(6.dp))
     }
@@ -1699,11 +1486,6 @@ private fun SettingsTab(
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         when (mode) {
                             "margin" -> {
-                                Text(
-                                    text = "Customers pay the Solana network cost plus your markup, settled in NEIRO.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                                 OutlinedTextField(
                                     value = state.marginPercent,
                                     onValueChange = { state.marginPercent = it },
@@ -1718,11 +1500,6 @@ private fun SettingsTab(
                                 )
                             }
                             "fixed" -> {
-                                Text(
-                                    text = "Customers pay a flat NEIRO fee for every eligible transaction.",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
                                 OutlinedTextField(
                                     value = state.fixedNeiro,
                                     onValueChange = { state.fixedNeiro = it },
@@ -1744,18 +1521,12 @@ private fun SettingsTab(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
-                                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
-                                        Text(
-                                            text = "Skip if fee won't cover cost",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.Medium
-                                        )
-                                        Text(
-                                            text = "Reject requests whose Solana fee exceeds your fixed NEIRO price.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
+                                    Text(
+                                        text = "Skip if fee won't cover cost",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.Medium,
+                                        modifier = Modifier.weight(1f).padding(end = 12.dp)
+                                    )
                                     Switch(
                                         checked = state.strictFee,
                                         onCheckedChange = { state.strictFee = it },
@@ -1764,17 +1535,11 @@ private fun SettingsTab(
                                 }
                             }
                             else -> {
-                                Surface(
-                                    shape = RoundedCornerShape(16.dp),
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                                ) {
-                                    Text(
-                                        text = "Customers pay nothing. Your operator sponsors eligible transactions from its SOL balance.",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(14.dp)
-                                    )
-                                }
+                                Text(
+                                    text = "Customers pay nothing. Operator covers fees in SOL.",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
                             }
                         }
                     }
@@ -1782,11 +1547,11 @@ private fun SettingsTab(
             }
         }
 
-        // Card 2: Signing Policy & Limits
+        // Card 2: Signing Limits
         item(key = "policy") {
             ExpressiveSettingsGroup(
-                title = "Signing policy & limits",
-                icon = R.drawable.ms_shield,
+                title = "Limits",
+                icon = R.drawable.ms_bolt,
                 iconBg = npn.solIconBg,
                 iconFg = npn.solIconFg
             ) {
@@ -1801,7 +1566,7 @@ private fun SettingsTab(
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                     supportingText = {
-                        Text("Example: 0.0001 SOL rejects any tx with a higher network fee. Customers can still send larger amounts from their own wallets.")
+                        Text("Rejects transactions with a higher Solana fee.")
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1816,40 +1581,8 @@ private fun SettingsTab(
                     shape = RoundedCornerShape(16.dp),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
-                    supportingText = {
-                        Text("Caps incoming Kora fee quotes and signing requests per second.")
-                    },
                     modifier = Modifier.fillMaxWidth()
                 )
-
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalAlignment = Alignment.Top
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ms_shield),
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(18.dp).padding(top = 2.dp)
-                        )
-                        Text(
-                            text = if (formEnabled) {
-                                "Standard policy blocks clients from transferring SOL or tokens out of your operator wallet."
-                            } else {
-                                "Custom Kora TOML controls signing permissions, pricing, and spending limits."
-                            },
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                }
             }
         }
 
@@ -1897,11 +1630,8 @@ private fun SettingsTab(
                     },
                     supportingText = {
                         Text(
-                            if (state.isOfficialRelease) {
-                                "Built-in NeiroPay RPC is included for official releases on verified Seekers, or enter any HTTPS mainnet RPC."
-                            } else {
-                                "Community builds can configure any HTTPS Solana mainnet RPC endpoint."
-                            }
+                            if (state.isOfficialRelease) "Default NeiroPay RPC or your own HTTPS mainnet RPC."
+                            else "Enter an HTTPS Solana mainnet RPC."
                         )
                     },
                     modifier = Modifier.fillMaxWidth()
@@ -2022,8 +1752,8 @@ private fun SettingsTab(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
-                    title = "Test mainnet & Seeker signer",
-                    subtitle = "Verify mainnet genesis + hardware key sign",
+                    title = "Test mainnet & signer",
+                    subtitle = "Mainnet genesis + Ed25519 sign",
                     result = state.diagDevice,
                     enabled = state.diagDevice.status != DiagStatus.Running,
                     onClick = callbacks::onTestDevice
@@ -2031,43 +1761,38 @@ private fun SettingsTab(
             }
         }
 
-        // Card 5: Advanced & Background
+        // Card 5: Advanced
         item(key = "advanced") {
             ExpressiveSettingsGroup(
-                title = "Advanced & background",
+                title = "Advanced",
                 icon = R.drawable.ms_code,
                 iconBg = MaterialTheme.colorScheme.secondaryContainer,
                 iconFg = MaterialTheme.colorScheme.onSecondaryContainer
             ) {
-                Text(
-                    text = "Starting the operator keeps it active in the background and resumes after reboot and first unlock. Stopping clears the restart session.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
                 SettingsActionRow(
-                    title = "Background battery settings",
-                    subtitle = "Exempt NPN Kora from battery restrictions",
+                    title = "Battery settings",
+                    subtitle = "Allow background operation",
                     icon = R.drawable.ms_bolt,
                     onClick = callbacks::onOpenBatterySettings
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
-                    title = "Copy AI operator brief",
-                    subtitle = "Copy current policy prompt for your AI assistant",
+                    title = "Copy AI brief",
+                    subtitle = "Current policy prompt",
                     icon = R.drawable.ms_content_copy,
                     onClick = callbacks::onCopyAiBrief
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
-                    title = "Edit full Kora TOML",
-                    subtitle = if (formEnabled) "Customize raw Kora 3.0 configuration" else "Editing custom TOML override",
+                    title = "Edit Kora TOML",
+                    subtitle = if (formEnabled) "Raw Kora 3.0 config" else "Custom TOML active",
                     icon = R.drawable.ms_code,
                     onClick = callbacks::onOpenTomlEditor
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
                     title = "Load Bunny preset",
-                    subtitle = "Broad program policy · 0.25 SOL allowance",
+                    subtitle = "0.25 SOL allowance",
                     icon = R.drawable.ms_receipt_long,
                     onClick = { state.bunnyConfirmOpen = true }
                 )

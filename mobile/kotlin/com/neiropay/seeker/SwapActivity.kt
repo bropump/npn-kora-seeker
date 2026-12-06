@@ -523,7 +523,7 @@ class SwapActivity : ComponentActivity() {
                                         }
 
                                         Text(
-                                            text = "Routed via Raydium. Temporary token account rent of ${TransferQuote.units(q.rent, 9)} SOL returns atomically in the same transaction.",
+                                            text = "Raydium · 0.5% slippage. ${TransferQuote.units(q.rent, 9)} SOL rent returns in the same tx.",
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )

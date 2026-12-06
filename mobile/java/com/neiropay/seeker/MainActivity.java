@@ -620,7 +620,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 verify.update(challenge);
                 if (!verify.verify(signature)) throw new IOException("Device signature did not verify");
                 ok = true;
-                result = "Mainnet slot " + slot + " · NEIRO verified · Seeker hardware signer OK";
+                result = "Mainnet slot " + slot + " · NEIRO verified · Ed25519 signer OK";
             } catch (Exception e) {
                 result = "Failed at " + stage + " · " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             }
@@ -823,15 +823,15 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                             : ready ? "Ready for setup"
                             : "Checking setup…";
 
-                        String hint = stopping ? "Disconnecting your operator."
-                            : !ok ? (waiting ? "Connecting to mainnet." : runningService ? "Waiting for local Kora to respond." : startupFailed ? f : showUrl ? "Start to serve payments at your existing URL." : "Start to bring your operator online.")
-                            : listed ? (connected ? "Online and accepting eligible payments." : "Connecting your listed operator URL.")
-                            : pending ? "Check your transaction receipt for confirmation."
-                            : joined ? "Checking the public operator before accepting payments."
+                        String hint = stopping ? "Disconnecting."
+                            : !ok ? (waiting ? "Connecting to mainnet." : runningService ? "Waiting for Kora." : startupFailed ? f : showUrl ? "Start to serve payments." : "Start to go online.")
+                            : listed ? (connected ? "Accepting payments." : "Connecting operator URL.")
+                            : pending ? "Check receipt for confirmation."
+                            : joined ? "Checking operator listing."
                             : needsSol ? member.replace("Fund SOL · ", "")
-                            : repair ? "Create the account that receives your NEIRO fees."
-                            : ready ? "Review the rent refund and network fee before joining."
-                            : "Verifying your listing on mainnet.";
+                            : repair ? "Create your NEIRO fee account."
+                            : ready ? "Review rent and network fee to join."
+                            : "Checking mainnet listing.";
 
                         if (ok) starting = false;
                         else if (starting && !startupFailed) headline = "Starting…";
