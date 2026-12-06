@@ -14,7 +14,10 @@ import javax.net.ssl.HttpsURLConnection;
 
 final class Engine {
     static { System.loadLibrary("neiro_seeker"); }
-    private static final long PRICE_CACHE_TTL_MS = 5_000L;
+    static final String DEFAULT_PRICE_IDS = "So11111111111111111111111111111111111111112," + Chain.NEIRO;
+    private static final long PRICE_HOT_MS = 5_000L;
+    private static final long PRICE_SWR_MS = 10_000L;
+    private static final long PRICE_STALE_FALLBACK_MS = 25_000L;
     private static final int PRICE_CACHE_LIMIT = 64;
 
     private static final class CachedPrice {
@@ -36,13 +39,53 @@ final class Engine {
     static native String transferDraft(String source, String destination, String blockhash, long amount, boolean token);
     static native String priceCheck(Context ctx);
 
+    static void prewarmPrices() {
+        refreshPriceAsync(DEFAULT_PRICE_IDS);
+    }
+
     static String priceResponse(String ids) throws Exception {
         if (ids == null || ids.length() > 6000 || !ids.matches("[1-9A-HJ-NP-Za-km-z]{32,44}(,[1-9A-HJ-NP-Za-km-z]{32,44})*"))
             throw new IOException("Invalid price request");
+        long now = SystemClock.elapsedRealtime();
         CachedPrice cached = priceCache.get(ids);
-        if (cached != null && SystemClock.elapsedRealtime() - cached.fetchedAt < PRICE_CACHE_TTL_MS) {
-            return cached.body;
+        if (cached != null) {
+            long age = now - cached.fetchedAt;
+            if (age < PRICE_HOT_MS) {
+                return cached.body;
+            }
+            if (age < PRICE_SWR_MS) {
+                refreshPriceAsync(ids);
+                return cached.body;
+            }
         }
+        try {
+            return fetchPriceCoalesced(ids);
+        } catch (Exception e) {
+            if (cached != null && SystemClock.elapsedRealtime() - cached.fetchedAt < PRICE_STALE_FALLBACK_MS) {
+                return cached.body;
+            }
+            throw e;
+        }
+    }
+
+    private static void refreshPriceAsync(String ids) {
+        CompletableFuture<String> created = new CompletableFuture<>();
+        if (priceInFlight.putIfAbsent(ids, created) != null) return;
+        Chain.IO.execute(() -> {
+            try {
+                String body = fetchPrice(ids);
+                if (priceCache.size() >= PRICE_CACHE_LIMIT) priceCache.clear();
+                priceCache.put(ids, new CachedPrice(body, SystemClock.elapsedRealtime()));
+                created.complete(body);
+            } catch (Throwable t) {
+                created.completeExceptionally(t);
+            } finally {
+                priceInFlight.remove(ids, created);
+            }
+        });
+    }
+
+    private static String fetchPriceCoalesced(String ids) throws Exception {
         CompletableFuture<String> created = new CompletableFuture<>();
         CompletableFuture<String> existing = priceInFlight.putIfAbsent(ids, created);
         if (existing != null) {
@@ -59,7 +102,7 @@ final class Engine {
         }
         try {
             CachedPrice recheck = priceCache.get(ids);
-            if (recheck != null && SystemClock.elapsedRealtime() - recheck.fetchedAt < PRICE_CACHE_TTL_MS) {
+            if (recheck != null && SystemClock.elapsedRealtime() - recheck.fetchedAt < PRICE_HOT_MS) {
                 created.complete(recheck.body);
                 return recheck.body;
             }

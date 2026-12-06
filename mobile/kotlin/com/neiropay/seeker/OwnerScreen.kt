@@ -7,7 +7,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -669,29 +668,19 @@ private fun DepositQrContent(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Live balance polling pill
+        // Balance pill
         Surface(
             shape = CircleShape,
             color = if (state.depositBalanceLive) npn.successContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
             contentColor = if (state.depositBalanceLive) npn.onSuccessContainer else MaterialTheme.colorScheme.onSurfaceVariant
         ) {
-            Row(
-                modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(if (state.depositBalanceLive) npn.liveDot else MaterialTheme.colorScheme.outline)
-                )
-                Text(
-                    text = state.depositBalanceText,
-                    style = MaterialTheme.typography.labelLarge.tabular(),
-                    modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
-                )
-            }
+            Text(
+                text = state.depositBalanceText,
+                style = MaterialTheme.typography.labelLarge.tabular(),
+                modifier = Modifier
+                    .padding(horizontal = 14.dp, vertical = 8.dp)
+                    .semantics { liveRegion = LiveRegionMode.Polite }
+            )
         }
 
         Text(

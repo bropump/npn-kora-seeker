@@ -6,7 +6,7 @@ import {keybytes,keystring,recordAddress,attestationMessage,PROGRAM,MINT} from '
 import {isListed} from './membership.mjs';
 
 registerHooks({resolve(specifier,context,next) {
-  if(specifier==='cloudflare:workers')return {url:'data:text/javascript,export class DurableObject {}',shortCircuit:true};
+  if(specifier==='cloudflare:workers')return {url:'data:text/javascript,export class DurableObject { constructor(ctx,env){this.ctx=ctx;this.env=env;} }',shortCircuit:true};
   return next(specifier,context);
 }});
 const {default:worker,OperatorRelay}=await import('./worker.js');
@@ -98,4 +98,46 @@ test('private registry rejects removed devices and fails closed during outages',
   assert.equal((await worker.fetch(req,env)).status,404);
   env.REGISTRY.listed=async()=>{throw Error('rpc unavailable');};
   assert.equal((await worker.fetch(req,env)).status,503);
+});
+
+test('edge runs rate limit and activeListing in parallel; OperatorRelay reads attachment once and joins multi-chunk bodies',async()=>{
+  let limitStarted=false, listingStartedBeforeLimitDone=false, limitDone=false;
+  const env={
+    LIMIT:{limit:async()=>{limitStarted=true;await new Promise(r=>setTimeout(r,5));limitDone=true;return {success:true};}},
+    REGISTRY:{listed:async()=>{listingStartedBeforeLimitDone=limitStarted && !limitDone;return false;}},
+  };
+  assert.equal((await worker.fetch(new Request(url,{method:'POST'}),env)).status,404);
+  assert.equal(listingStartedBeforeLimitDone,true);
+
+  // OperatorRelay single deserializeAttachment + multi-chunk Uint8Array body decode
+  let deserializeCount=0, deserializeCountAtSend=0;
+  let attachment={ready:true,payments:true,payer,publicUrl:url,verifiedAt:Date.now(),nextCheck:Date.now()+60000};
+  const ws={
+    readyState:1,
+    deserializeAttachment:()=>{deserializeCount++;return attachment;},
+    serializeAttachment:d=>{attachment=d;},
+    send(raw){
+      deserializeCountAtSend=deserializeCount;
+      const msg=JSON.parse(raw);
+      relay.webSocketMessage(ws,JSON.stringify({type:'reply',ticket:msg.ticket,body:{jsonrpc:'2.0',id:msg.body.id,result:'ok'}}));
+    },
+    close(){},
+  };
+  const relay=new OperatorRelay({
+    getWebSockets:()=>[ws],
+  },{});
+  const encoder=new TextEncoder();
+  const payload=JSON.stringify({jsonrpc:'2.0',id:42,method:'getVersion',params:[]});
+  const mid=Math.floor(payload.length/2);
+  const stream=new ReadableStream({
+    start(controller){
+      controller.enqueue(encoder.encode(payload.slice(0,mid)));
+      controller.enqueue(encoder.encode(payload.slice(mid)));
+      controller.close();
+    },
+  });
+  const res=await relay.fetch(new Request(url,{method:'POST',body:stream,duplex:'half'}));
+  assert.equal(res.status,200);
+  assert.deepEqual(await res.json(),{jsonrpc:'2.0',id:42,result:'ok'});
+  assert.equal(deserializeCountAtSend,1);
 });

@@ -5,7 +5,7 @@ mod withdraw;
 mod wallet;
 use anyhow::{anyhow, Result};
 use jni::{objects::{JClass, JObject, JString}, sys::jstring, JNIEnv};
-use kora_lib::{Config, CacheUtil, rpc::get_rpc_client, rpc_server::{run_rpc_server, KoraRpc}, validator::config_validator::ConfigValidator, state::init_config};
+use kora_lib::{Config, CacheUtil, rpc_server::{run_rpc_server, KoraRpc}, validator::config_validator::ConfigValidator, state::init_config};
 use std::{str::FromStr, sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex}};
 use solana_sdk::pubkey::Pubkey;
 use tokio::sync::oneshot;
@@ -78,13 +78,24 @@ async fn serve(lifecycle: Lifecycle, config_text: String, wallet: wallet::Wallet
     config.metrics.enabled = false;
     anyhow::ensure!(genesis == "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" && rpc_url.starts_with("https://"), "An HTTPS Solana mainnet RPC is required");
     anyhow::ensure!(matches!(config.validation.price_source, kora_lib::oracle::PriceSource::Jupiter), "Mainnet operator requires Jupiter pricing");
+    let rpc_config = solana_rpc_client::rpc_client::RpcClientConfig::with_commitment(
+        solana_commitment_config::CommitmentConfig::confirmed(),
+    );
     let rpc = if rpc_url == managed_rpc::URL {
         Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_sender(
-            managed_rpc::ManagedRpc::new(),
-            solana_rpc_client::rpc_client::RpcClientConfig::with_commitment(solana_commitment_config::CommitmentConfig::confirmed()),
+            managed_rpc::CachingRpcSender::new(managed_rpc::ManagedRpc::new()),
+            rpc_config,
         ))
     } else {
-        get_rpc_client(&rpc_url)
+        Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_sender(
+            managed_rpc::CachingRpcSender::new(
+                solana_rpc_client::http_sender::HttpSender::new_with_timeout(
+                    rpc_url.clone(),
+                    std::time::Duration::from_secs(90),
+                ),
+            ),
+            rpc_config,
+        ))
     };
     anyhow::ensure!(
         rpc.get_genesis_hash().await.map_err(|e| if rpc_url == managed_rpc::URL {

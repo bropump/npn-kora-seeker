@@ -54,6 +54,10 @@ public class OperatorService extends Service {
     private boolean managedRelay() {
         return relayOrigin.equals("https://seeker.neiropay.com") || relayOrigin.equals(Relay.managedOrigin(operatorKey.address));
     }
+    private void prewarmHotCaches() {
+        Engine.prewarmPrices();
+        if (ManagedRpc.URL.equals(sessionRpc)) ManagedRpc.prewarmAsync();
+    }
     private synchronized void updateRelay(boolean listed) {
         if (stopping || tls == null || relayOrigin.isEmpty()) return;
         if (!listed && managedRelay()) {
@@ -61,7 +65,7 @@ public class OperatorService extends Service {
             relayStatus("Awaiting listing");
         } else if (relay == null) {
             relayStatus("Connecting");
-            relay = new Relay(this, relayOrigin, operatorKey, peerToken, listed, this::relayStatus);
+            relay = new Relay(this, relayOrigin, operatorKey, peerToken, tls.backend, listed, this::relayStatus, this::prewarmHotCaches);
         } else { relay.setPayments(listed); relay.policyVerified = true; }
     }
     private void syncMembership() {
@@ -104,6 +108,7 @@ public class OperatorService extends Service {
         tls = new PeerTls(port);
         node.value.put("pem", tls.pem);
         writeOperatorInfo();
+        prewarmHotCaches();
         relayStatus(relayOrigin.isEmpty() ? "Disabled" : "Awaiting listing");
         updateRelay(false);
         membership.scheduleWithFixedDelay(this::syncMembership, 2, 20, java.util.concurrent.TimeUnit.SECONDS);

@@ -5,11 +5,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -88,10 +83,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -191,16 +184,13 @@ internal class MainScreenState {
     }
 
     fun pricingBadge(): String {
-        if (customToml.isNotBlank()) return "Custom policy"
+        if (customToml.isNotBlank()) return "Custom"
         return when (priceMode) {
             "free" -> "Free"
             "fixed" -> "${fixedNeiro.ifBlank { "1" }} NEIRO"
-            else -> "+${marginPercent.ifBlank { "50" }}% fee"
+            else -> "${marginPercent.ifBlank { "50" }}% markup"
         }
     }
-
-    fun rpcModeLabel(): String =
-        if (savedRpcUrl.trim() == ManagedRpc.URL) "NeiroPay RPC" else "Custom RPC"
 
     fun isBuiltInRpcSelected(): Boolean = rpcInput.trim() == ManagedRpc.URL
     fun isSavedRpcBuiltIn(): Boolean = savedRpcUrl.trim() == ManagedRpc.URL
@@ -373,8 +363,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                             }
                         }
                     }
-                    TopStatusPill(state = state)
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(4.dp))
                 }
             )
         },
@@ -500,102 +489,6 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
     }
 }
 
-@Composable
-private fun TopStatusPill(state: MainScreenState) {
-    val npn = LocalNpnColors.current
-    val pillLabel = when {
-        state.isRunningLive -> "Live"
-        state.isTransitioning -> "Syncing"
-        state.setupActionLabel.isNotEmpty() -> "Setup"
-        else -> "Mainnet"
-    }
-    val container = when {
-        state.isRunningLive -> npn.successContainer
-        state.isTransitioning || state.setupActionLabel.isNotEmpty() -> npn.warningContainer
-        else -> MaterialTheme.colorScheme.surfaceContainerHigh
-    }
-    val content = when {
-        state.isRunningLive -> npn.onSuccessContainer
-        state.isTransitioning || state.setupActionLabel.isNotEmpty() -> npn.onWarningContainer
-        else -> MaterialTheme.colorScheme.onSurfaceVariant
-    }
-    val dotColor = when {
-        state.isRunningLive -> npn.liveDot
-        state.isTransitioning || state.setupActionLabel.isNotEmpty() -> npn.warningDot
-        else -> MaterialTheme.colorScheme.outline
-    }
-
-    Surface(
-        shape = CircleShape,
-        color = container,
-        contentColor = content
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(7.dp)
-        ) {
-            if (state.isRunningLive) {
-                PulsingDot(color = dotColor)
-            } else {
-                Box(
-                    modifier = Modifier
-                        .size(8.dp)
-                        .clip(CircleShape)
-                        .background(dotColor)
-                )
-            }
-            Text(
-                text = pillLabel,
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1
-            )
-        }
-    }
-}
-
-@Composable
-private fun PulsingDot(color: Color) {
-    val infinite = rememberInfiniteTransition(label = "live-pulse")
-    val scale by infinite.animateFloat(
-        initialValue = 0.85f,
-        targetValue = 1.6f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulse-scale"
-    )
-    val alpha by infinite.animateFloat(
-        initialValue = 0.65f,
-        targetValue = 0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "pulse-alpha"
-    )
-    Box(
-        modifier = Modifier.size(12.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .scale(scale)
-                .alpha(alpha)
-                .clip(CircleShape)
-                .background(color)
-        )
-        Box(
-            modifier = Modifier
-                .size(8.dp)
-                .clip(CircleShape)
-                .background(color)
-        )
-    }
-}
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun NodeTab(
@@ -633,36 +526,22 @@ private fun NodeTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = Color.Black.copy(alpha = 0.24f),
-                        contentColor = npn.onHeroContainer
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            when {
-                                state.isRunningLive -> PulsingDot(color = npn.liveDot)
-                                state.isTransitioning -> CircularProgressIndicator(
-                                    modifier = Modifier.size(12.dp),
-                                    strokeWidth = 2.dp,
-                                    color = npn.heroAccent
-                                )
-                                else -> Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(if (state.isErrorState) MaterialTheme.colorScheme.error else npn.heroSubtext.copy(alpha = 0.6f))
-                                )
-                            }
-                            Text(
-                                text = "SOLANA MAINNET",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = npn.heroSubtext
+                        if (state.isTransitioning) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(14.dp),
+                                strokeWidth = 2.dp,
+                                color = npn.heroAccent
                             )
                         }
+                        Text(
+                            text = "SOLANA MAINNET",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = npn.heroSubtext
+                        )
                     }
 
                     Surface(
@@ -695,12 +574,11 @@ private fun NodeTab(
                     )
                 }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    HeroGlassPill(text = state.rpcModeLabel())
-                    if (state.isCustomPackage) {
+                if (state.isCustomPackage) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
                         HeroGlassPill(text = "Community build")
                     }
                 }
@@ -816,7 +694,7 @@ private fun NodeTab(
                         )
                     }
                     Text(
-                        text = "Built-in NeiroPay RPC is restricted to official releases unless enabled on the gateway. Add your own HTTPS Solana mainnet RPC in Settings.",
+                        text = "Enter your own HTTPS Solana mainnet RPC in Settings if the gateway rejects community builds.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     FilledTonalButton(
@@ -1586,32 +1464,34 @@ private fun SettingsTab(
             }
         }
 
-        // Card 3: Network & RPC
+        // Card 3: Network
         item(key = "network") {
+            val isCustomRpc = !state.isBuiltInRpcSelected()
             ExpressiveSettingsGroup(
-                title = "Network & RPC",
+                title = "Network",
                 icon = R.drawable.ms_dns,
                 iconBg = npn.withdrawWellBg,
                 iconFg = npn.withdrawWellFg,
-                badge = {
-                    val isBuiltIn = state.isBuiltInRpcSelected()
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isBuiltIn) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                        contentColor = if (isBuiltIn) MaterialTheme.colorScheme.onSecondaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
-                    ) {
-                        Text(
-                            text = if (isBuiltIn) "NeiroPay RPC" else "Custom",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                badge = if (isCustomRpc) {
+                    {
+                        Surface(
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.secondaryContainer,
+                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                        ) {
+                            Text(
+                                text = "Custom",
+                                style = MaterialTheme.typography.labelMedium,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
                     }
-                }
+                } else null
             ) {
                 OutlinedTextField(
                     value = state.rpcInput,
                     onValueChange = { state.rpcInput = it },
-                    label = { Text("Solana HTTPS RPC URL") },
+                    label = { Text("RPC URL") },
                     placeholder = { Text("https://mainnet.example.com") },
                     singleLine = true,
                     shape = RoundedCornerShape(16.dp),
@@ -1629,18 +1509,15 @@ private fun SettingsTab(
                         }
                     },
                     supportingText = {
-                        Text(
-                            if (state.isOfficialRelease) "Default NeiroPay RPC or your own HTTPS mainnet RPC."
-                            else "Enter an HTTPS Solana mainnet RPC."
-                        )
+                        Text("HTTPS Solana mainnet endpoint.")
                     },
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (state.isOfficialRelease && !state.isBuiltInRpcSelected()) {
+                if (state.isOfficialRelease && isCustomRpc) {
                     AssistChip(
                         onClick = callbacks::onResetBuiltInRpc,
-                        label = { Text("Use NeiroPay RPC") }
+                        label = { Text("Reset to default") }
                     )
                 }
 
@@ -1729,7 +1606,7 @@ private fun SettingsTab(
             ) {
                 DiagnosticRow(
                     title = "Check Solana RPC",
-                    subtitle = if (state.operatorRunningForProbe) "Request live blockhash through Kora" else "Start operator to probe local Kora",
+                    subtitle = if (state.operatorRunningForProbe) "Request blockhash through Kora" else "Start operator to probe Kora",
                     result = state.diagRpc,
                     enabled = state.operatorRunningForProbe && state.diagRpc.status != DiagStatus.Running,
                     onClick = callbacks::onCheckRpc
@@ -1745,7 +1622,7 @@ private fun SettingsTab(
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
                     title = "Test NEIRO fee quote",
-                    subtitle = if (state.operatorRunningForProbe) "Simulate read-only fee estimate" else "Start operator to test live quotes",
+                    subtitle = if (state.operatorRunningForProbe) "Simulate read-only fee estimate" else "Start operator to test quotes",
                     result = state.diagQuote,
                     enabled = state.operatorRunningForProbe && state.diagQuote.status != DiagStatus.Running,
                     onClick = callbacks::onTestFeeQuote

@@ -84,7 +84,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 saved.put("rpc", defaultRpc());
                 SettingsVault.save(prefs, saved);
             } catch (Exception e) {
-                settingsError = "Could not save default RPC settings.";
+                settingsError = "Could not save RPC settings.";
             }
         }
         secret = saved.optString("peer", "");
@@ -206,7 +206,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             @Override public void onResetBuiltInRpc() {
                 if (BuildTrust.isOfficialRelease(MainActivity.this)) {
                     uiState.setRpcInput(ManagedRpc.URL);
-                    note("Reset to NeiroPay RPC. Tap Apply settings to use it.");
+                    note("RPC reset. Tap Apply settings to use it.");
                 }
             }
         });
@@ -677,7 +677,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             return;
         }
         String token = secret;
-        uiState.setDiagQuote(new DiagResult(DiagStatus.Running, "Simulating live NEIRO fee quote…", -1L));
+        uiState.setDiagQuote(new DiagResult(DiagStatus.Running, "Simulating NEIRO fee quote…", -1L));
         io.execute(() -> {
             long t0 = SystemClock.elapsedRealtime();
             boolean ok = false;

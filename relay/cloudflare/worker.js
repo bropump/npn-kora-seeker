@@ -1,6 +1,6 @@
 import {DurableObject} from "cloudflare:workers";
 const registryInterval=60000, registryRetry=30000, maxUnverifiedIdle=300000;
-const enc=new TextEncoder(), base58="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+const enc=new TextEncoder(), dec=new TextDecoder(), base58="123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 const methods=new Set(["signTransaction","signAndSendTransaction","getVersion","getConfig","getPayerSigner","getBlockhash","getSupportedTokens","estimateTransactionFee","liveness"]);
 const response=(body,status=200)=>Response.json(body,{status,headers:{"cache-control":"no-store","access-control-allow-origin":"*","x-content-type-options":"nosniff","strict-transport-security":"max-age=31536000; includeSubDomains"}});
 function route(host){
@@ -34,11 +34,15 @@ export default {async fetch(req,env){
   if(url.hostname!==managed && url.pathname!=="/" && url.pathname!=="/connect")return response({error:"Unknown route"},404);
   const socket = connectPath(url) && req.method==="GET" && req.headers.get("Upgrade")?.toLowerCase()==="websocket";
   if(!socket && (connectPath(url) || !["POST","OPTIONS"].includes(req.method)))return response({error:"Unknown route"},404);
-  if(!(await env.LIMIT.limit({key:req.headers.get("CF-Connecting-IP")||"unknown"})).success)return response({error:"Rate limited"},429);
   const publicUrl=url.hostname===managed?"https://"+managed+"/"+who.payer:"https://"+url.hostname+"/";
-  try{
-    if(!await activeListing(env,who.payer,publicUrl))return response({error:"No active mainnet listing"},404);
-  }catch(error){console.warn("Membership check failed",error.name);return response({error:"Unable to verify mainnet listing"},503);}
+  const ipKey=req.headers.get("CF-Connecting-IP")||"unknown";
+  const [limitRes,listingRes]=await Promise.all([
+    env.LIMIT.limit({key:ipKey}),
+    activeListing(env,who.payer,publicUrl).then(listed=>({ok:true,listed}),error=>({ok:false,error})),
+  ]);
+  if(!limitRes.success)return response({error:"Rate limited"},429);
+  if(!listingRes.ok){console.warn("Membership check failed",listingRes.error?.name);return response({error:"Unable to verify mainnet listing"},503);}
+  if(!listingRes.listed)return response({error:"No active mainnet listing"},404);
   if(req.method==="OPTIONS")return new Response(null,{status:204,headers:{"access-control-allow-origin":"*","access-control-allow-methods":"POST, OPTIONS","access-control-allow-headers":"content-type"}});
   return env.RELAY.get(env.RELAY.idFromName(who.payer)).fetch(req);
 }};
@@ -61,25 +65,38 @@ export class OperatorRelay extends DurableObject{
     if(req.method!=="POST"||connectPath(u))return response({error:"Use JSON-RPC POST"},405);
     if(Number(req.headers.get("content-length"))>64000)return response({error:"Request too large"},413);
     const reader=req.body?.getReader();if(!reader)return response({error:"Missing body"},400);
-    let len=0,text="";const dec=new TextDecoder();
-    while(true){const {done,value}=await reader.read();if(done)break;len+=value.length;if(len>64000){await reader.cancel();return response({error:"Request too large"},413);}text+=dec.decode(value,{stream:true});}
-    let body;try{body=JSON.parse(text+dec.decode());}catch{return response({error:"Invalid JSON"},400);}
+    const chunks=[];let len=0;
+    while(true){const {done,value}=await reader.read();if(done)break;len+=value.length;if(len>64000){await reader.cancel();return response({error:"Request too large"},413);}chunks.push(value);}
+    let body;
+    try{
+      let bytes;
+      if(chunks.length===1){
+        bytes=chunks[0];
+      }else{
+        bytes=new Uint8Array(len);
+        let offset=0;
+        for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+      }
+      body=JSON.parse(dec.decode(bytes));
+    }catch{return response({error:"Invalid JSON"},400);}
     if(!body || body.jsonrpc!=="2.0"||!methods.has(body.method)||!(Number.isSafeInteger(body.id)||typeof body.id==="string"))
       return response({jsonrpc:"2.0",id:body?.id??null,error:{code:-32601,message:"Unsupported Kora method"}});
     const publicUrl=u.hostname===managed?"https://"+managed+"/"+identity.payer:"https://"+u.hostname+"/";
-    const ws=this.ctx.getWebSockets().find(w=>{
+    let ws,attachment;
+    for(const w of this.ctx.getWebSockets()){
       const d=w.deserializeAttachment();
-      if(d?.ready && !d.publicUrl){w.close(1012,"Refresh membership");return false;}
-      return w.readyState===1 && d?.ready && d.publicUrl===publicUrl;
-    });
+      if(d?.ready && !d.publicUrl){w.close(1012,"Refresh membership");continue;}
+      if(w.readyState===1 && d?.ready && d.publicUrl===publicUrl){ws=w;attachment=d;break;}
+    }
     if(!ws)return response({error:"Operator offline"},503);
     // Arrival here means the edge just checked the finalized record. Active
     // operators can also renew their idle verification deadline through traffic.
-    const attachment=ws.deserializeAttachment(),now=Date.now();
+    const now=Date.now();
     if(!attachment.verifiedAt || now-attachment.verifiedAt>=registryRetry){
-      ws.serializeAttachment({...attachment,verifiedAt:now,nextCheck:now+registryInterval});
+      attachment={...attachment,verifiedAt:now,nextCheck:now+registryInterval};
+      ws.serializeAttachment(attachment);
     }
-    if((body.method==="signTransaction"||body.method==="signAndSendTransaction") && !ws.deserializeAttachment().payments)
+    if((body.method==="signTransaction"||body.method==="signAndSendTransaction") && !attachment.payments)
       return response({jsonrpc:"2.0",id:body.id,error:{code:-32601,message:"Public sponsorship is disabled on this operator"}});
     if(this.pending.size>=12)return response({error:"Operator busy"},429);
     const ticket=crypto.randomUUID();

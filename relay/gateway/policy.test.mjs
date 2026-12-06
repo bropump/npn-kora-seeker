@@ -1,11 +1,24 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {Buffer} from 'node:buffer';
+import {createHash,createHmac,generateKeyPairSync,sign as cryptoSign} from 'node:crypto';
+import {registerHooks} from 'node:module';
 import {Certificate,AttributeTypeAndValue,Extension,BasicConstraints} from 'pkijs';
 import * as asn1js from 'asn1js';
 import {allowed,normalizeRequest,providerReply,txFeePayer} from './policy.mjs';
 import {attest,trustData,resetTrustCache} from './attest.mjs';
 import {keybytes} from '../cloudflare/record.mjs';
+
+registerHooks({resolve(specifier,context,next){
+  if(specifier==='cloudflare:workers'){
+    return {
+      url:'data:text/javascript,export class DurableObject{constructor(ctx,env){this.ctx=ctx;this.env=env;}}export class WorkerEntrypoint{constructor(ctx,env){this.ctx=ctx;this.env=env;}}',
+      shortCircuit:true,
+    };
+  }
+  return next(specifier,context);
+}});
+const {Device,ListingRegistry,verifySessionProof}=await import('./worker.mjs');
 
 const payer='5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const systemProg='11111111111111111111111111111111';
@@ -384,4 +397,182 @@ test('attest enforces official vs community tiers while always requiring genuine
       `expected failure for ${name}`,
     );
   }
+});
+
+function makeMockDevice(storedKey,envOverrides={}){
+  const recent=new Map();
+  const daily=new Map();
+  const hourly=new Map();
+  let deleteRecentCalls=0;
+  const kv=new Map();
+  if(storedKey)kv.set('key',storedKey);
+  const sql={
+    exec(query,...params){
+      if(query.startsWith('CREATE ')||query.startsWith('ALTER '))return {toArray:()=>[],one:()=>({})};
+      if(query.startsWith('DELETE FROM recent')){
+        deleteRecentCalls++;
+        const cutoff=params[0];
+        for(const [k,v] of recent)if(v.ts<cutoff)recent.delete(k);
+        return {toArray:()=>[]};
+      }
+      if(query.startsWith('DELETE FROM daily_usage')||query.startsWith('DELETE FROM hourly_usage'))return {toArray:()=>[]};
+      if(query.startsWith('SELECT 1 FROM recent WHERE nonce=')){
+        return {toArray:()=>recent.has(params[0])?[{1:1}]:[]};
+      }
+      if(query.startsWith('SELECT count(*) AS n FROM recent WHERE ts>? AND heavy=1')){
+        let n=0;for(const v of recent.values())if(v.ts>params[0]&&v.heavy===1)n++;
+        return {one:()=>({n})};
+      }
+      if(query.startsWith('SELECT count(*) AS n FROM recent WHERE ts>?')){
+        let n=0;for(const v of recent.values())if(v.ts>params[0])n++;
+        return {one:()=>({n})};
+      }
+      if(query.startsWith('INSERT INTO recent')){
+        recent.set(params[0],{ts:params[1],heavy:params[2]});
+        return {toArray:()=>[]};
+      }
+      if(query.startsWith('SELECT total, heavy FROM daily_usage')){
+        const row=daily.get(params[0]);
+        return {toArray:()=>row?[row]:[]};
+      }
+      if(query.startsWith('SELECT total FROM hourly_usage')){
+        const row=hourly.get(params[0]);
+        return {toArray:()=>row?[row]:[]};
+      }
+      if(query.startsWith('INSERT INTO daily_usage')){
+        const cur=daily.get(params[0])||{total:0,heavy:0};
+        daily.set(params[0],{total:cur.total+1,heavy:cur.heavy+params[1]});
+        return {toArray:()=>[]};
+      }
+      if(query.startsWith('INSERT INTO hourly_usage')){
+        const cur=hourly.get(params[0])||{total:0};
+        hourly.set(params[0],{total:cur.total+1});
+        return {toArray:()=>[]};
+      }
+      throw Error('Unexpected SQL: '+query);
+    },
+  };
+  const storage={
+    sql,
+    get:async k=>kv.get(k),
+    put:async(k,v)=>{kv.set(k,v);},
+    delete:async k=>{kv.delete(k);},
+    transaction:async fn=>fn(storage),
+  };
+  const env={ALLOW_COMMUNITY_BUILDS:'false',...envOverrides};
+  const dev=new Device({storage},env);
+  return {dev,env,kv,getDeleteRecentCalls:()=>deleteRecentCalls};
+}
+
+function signedRequest({path='/status',body='{}',payerAddr=payer,nonce,ts=Date.now(),ecPrivateKey,sessionSecret}){
+  const raw=Buffer.from(body,'utf8');
+  const hash=createHash('sha256').update(raw).digest('hex');
+  const msg=`NPN RPC v1\n${payerAddr}\n${ts}\n${nonce}\n${hash}`;
+  const headers={'Content-Type':'application/json','NPN-Payer':payerAddr,'NPN-Nonce':nonce,'NPN-Time':String(ts)};
+  if(sessionSecret){
+    headers['NPN-Session']='1';
+    headers['NPN-Proof']=createHmac('sha256',sessionSecret).update(msg).digest('base64');
+  }else{
+    headers['NPN-Proof']=cryptoSign('sha256',Buffer.from(msg),ecPrivateKey).toString('base64');
+  }
+  return new Request('https://rpc.neiropay.app'+path,{method:'POST',headers,body:raw});
+}
+
+test('verifySessionProof enforces timing-safe HMAC-SHA256 verification',()=>{
+  const secret=Buffer.alloc(32,0x5a);
+  const otherSecret=Buffer.alloc(32,0x5b);
+  const msg='NPN RPC v1\npayer\n1700000000000\n0123456789abcdef0123456789abcdef\nabcd';
+  const good=createHmac('sha256',secret).update(msg).digest('base64');
+  assert.equal(verifySessionProof(secret,msg,good),true);
+
+  // Flipped bit in signature
+  const badBuf=Buffer.from(good,'base64');
+  badBuf[0]^=1;
+  assert.equal(verifySessionProof(secret,msg,badBuf.toString('base64')),false);
+  // Wrong secret, wrong message, truncated, non-base64, missing secret
+  assert.equal(verifySessionProof(otherSecret,msg,good),false);
+  assert.equal(verifySessionProof(secret,msg+'x',good),false);
+  assert.equal(verifySessionProof(secret,msg,badBuf.subarray(0,31).toString('base64')),false);
+  assert.equal(verifySessionProof(secret,msg,'!!!invalid!!!'),false);
+  assert.equal(verifySessionProof(null,msg,good),false);
+});
+
+test('Device RAM-only HMAC session flow: mint on /status, fast verify, mismatch 403, expiry 401, ECDSA fallback, kill-switch & throttled prune',async t=>{
+  resetTrustCache();
+  // Seed trustData cache via mocked fetch (empty revocation list, valid dummy root PEM)
+  const fx=await makeAttestationFixture();
+  const rootPem='-----BEGIN CERTIFICATE-----\n'+fx.chain[1]+'\n-----END CERTIFICATE-----';
+  let revokedMap={};
+  t.mock.method(globalThis,'fetch',async url=>{
+    if(String(url).endsWith('/root'))return Response.json([rootPem]);
+    if(String(url).endsWith('/status'))return Response.json({entries:revokedMap});
+    throw Error('unexpected fetch: '+url);
+  });
+
+  const {privateKey,publicKey}=generateKeyPairSync('ec',{namedCurve:'prime256v1'});
+  const spki=publicKey.export({format:'der',type:'spki'}).toString('base64');
+  const storedKey={spki,serials:['7d2'],versionCode:25,until:Date.now()+86_400_000,tier:'official'};
+  const {dev,kv,getDeleteRecentCalls}=makeMockDevice(storedKey);
+
+  // 1. Backward-compatible ECDSA /status mints RAM-only sessionKey + sessionUntil without writing to storage
+  const res1=await dev.fetch(signedRequest({nonce:'00000000000000000000000000000001',ecPrivateKey:privateKey}));
+  assert.equal(res1.status,200);
+  const body1=await res1.json();
+  assert.equal(body1.enrolled,true);
+  assert.equal(body1.tier,'official');
+  assert.equal(typeof body1.sessionKey,'string');
+  assert.equal(Buffer.from(body1.sessionKey,'base64').length,32);
+  assert.ok(body1.sessionUntil>Date.now()+600_000 && body1.sessionUntil<=storedKey.until);
+  assert.equal(kv.size,1); // session secret is RAM-only, never written to DO storage
+
+  const sessionSecret=Buffer.from(body1.sessionKey,'base64');
+
+  // 2. Subsequent request using NPN-Session: 1 + valid HMAC-SHA256 succeeds
+  const res2=await dev.fetch(signedRequest({nonce:'00000000000000000000000000000002',sessionSecret}));
+  assert.equal(res2.status,200);
+  const body2=await res2.json();
+  assert.equal(body2.enrolled,true);
+  assert.equal(body2.sessionKey,undefined); // no redundant re-mint on session-auth /status
+
+  // Recent DELETE was throttled (ran once on req 1, skipped on req 2 within 10s)
+  assert.equal(getDeleteRecentCalls(),1);
+
+  // 3. Tampered HMAC proof is rejected with 403
+  const badReq=signedRequest({nonce:'00000000000000000000000000000003',sessionSecret:Buffer.alloc(32,0x99)});
+  assert.equal((await dev.fetch(badReq)).status,403);
+
+  // 4. Expired session returns 401 Session expired so client falls back to ECDSA
+  dev.sessionUntil=Date.now()-1;
+  const expiredRes=await dev.fetch(signedRequest({nonce:'00000000000000000000000000000004',sessionSecret}));
+  assert.equal(expiredRes.status,401);
+  assert.equal(dev.sessionSecret,null);
+
+  // 5. Fallback to hardware ECDSA succeeds immediately and mints a fresh session
+  const fallbackRes=await dev.fetch(signedRequest({nonce:'00000000000000000000000000000005',ecPrivateKey:privateKey}));
+  assert.equal(fallbackRes.status,200);
+  const fallbackBody=await fallbackRes.json();
+  assert.equal(typeof fallbackBody.sessionKey,'string');
+  assert.notEqual(fallbackBody.sessionKey,body1.sessionKey);
+
+  // 6. Community kill-switch immediately clears session and returns 401
+  const commKey={spki,serials:['7d2'],versionCode:1,until:Date.now()+86_400_000,tier:'community'};
+  const {dev:commDev,env:commEnv}=makeMockDevice(commKey,{ALLOW_COMMUNITY_BUILDS:'true'});
+  const commInit=await commDev.fetch(signedRequest({nonce:'00000000000000000000000000000006',ecPrivateKey:privateKey}));
+  assert.equal(commInit.status,200);
+  const commSecret=Buffer.from((await commInit.json()).sessionKey,'base64');
+  assert.equal((await commDev.fetch(signedRequest({nonce:'00000000000000000000000000000007',sessionSecret:commSecret}))).status,200);
+  commEnv.ALLOW_COMMUNITY_BUILDS='false';
+  assert.equal((await commDev.fetch(signedRequest({nonce:'00000000000000000000000000000008',sessionSecret:commSecret}))).status,401);
+  assert.equal(commDev.sessionSecret,null);
+
+  // 7. ListingRegistry runs device.enrolled() and REGISTRY_LIMIT.limit() in parallel
+  let enrolledDone=false, limitStartedBeforeEnrolledDone=false;
+  const reg=new ListingRegistry({},{
+    DEVICES:{idFromName:id=>id,get:()=>({enrolled:async()=>{await new Promise(r=>setTimeout(r,5));enrolledDone=true;return false;}})},
+    REGISTRY_LIMIT:{limit:async()=>{limitStartedBeforeEnrolledDone=!enrolledDone;return {success:true};}},
+  });
+  assert.equal(await reg.listed(payer,'https://seeker.neiropay.com/'+payer),false);
+  assert.equal(limitStartedBeforeEnrolledDone,true);
+
+  resetTrustCache();
 });

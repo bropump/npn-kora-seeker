@@ -17,6 +17,8 @@ final class Relay implements AutoCloseable {
     static final Set<String> METHODS = Set.of("liveness", "getVersion", "getConfig", "getBlockhash", "getPayerSigner", "getSupportedTokens", "estimateTransactionFee", "signTransaction", "signAndSendTransaction");
     private static final Set<String> FAST_METHODS = Set.of("liveness", "getVersion", "getConfig", "getPayerSigner", "getSupportedTokens");
     final String origin, payer, token;
+    final int koraPort;
+    final Runnable onNetworkReady;
     volatile boolean payments;
     volatile boolean policyVerified = true;
     synchronized void setPayments(boolean allowed) { if (payments != allowed) { payments = allowed; dropSocket(); } }
@@ -42,10 +44,14 @@ final class Relay implements AutoCloseable {
     }
     final ConnectivityManager.NetworkCallback networkChange = new ConnectivityManager.NetworkCallback() {
         private Network previous;
+        private boolean seenNetwork;
         public void onAvailable(Network n) {
+            boolean recovered = seenNetwork && (previous == null || !previous.equals(n));
             if (previous != null && !previous.equals(n)) dropSocket();
             previous = n;
+            seenNetwork = true;
             wakeUp();
+            if (recovered && onNetworkReady != null) onNetworkReady.run();
         }
         public void onLost(Network n) {
             if (n.equals(previous)) { previous = null; dropSocket(); }
@@ -67,8 +73,8 @@ final class Relay implements AutoCloseable {
             throw new IllegalArgumentException("Enter an HTTPS relay origin without a path or credentials.");
         return "https://" + u.getHost().toLowerCase(java.util.Locale.ROOT) + (u.getPort() < 0 || u.getPort() == 443 ? "" : ":" + u.getPort());
     }
-    Relay(Context context, String origin, OperatorKey key, String token, boolean payments, Status status) {
-        this.payments = payments; this.origin = origin; this.key = key; this.token = token; this.status = status; this.payer = MainActivity.base58(key.address);
+    Relay(Context context, String origin, OperatorKey key, String token, int koraPort, boolean payments, Status status, Runnable onNetworkReady) {
+        this.payments = payments; this.origin = origin; this.key = key; this.token = token; this.koraPort = koraPort; this.status = status; this.onNetworkReady = onNetworkReady; this.payer = MainActivity.base58(key.address);
         network = context.getSystemService(ConnectivityManager.class); network.registerDefaultNetworkCallback(networkChange);
         thread = new Thread(this::run, "operator-relay"); thread.start();
     }
@@ -126,7 +132,9 @@ final class Relay implements AutoCloseable {
                                         JSONObject reply;
                                         try {
                                             if ((!policyVerified || !payments) && method.startsWith("sign")) throw new IllegalStateException();
-                                            reply = Rpc.forward(body, token, 100000);
+                                            reply = koraPort > 0
+                                                ? Rpc.forwardDirect(koraPort, body, token, 100000)
+                                                : Rpc.forward(body, token, 100000);
                                             // Upstream transport errors can include the provider URL. Only return the error code publicly.
                                             if (reply.has("error")) reply.put("error", new JSONObject().put("code", reply.getJSONObject("error").optInt("code", -32000)).put("message", publicError(reply.getJSONObject("error"))));
                                         } catch (Exception err) {

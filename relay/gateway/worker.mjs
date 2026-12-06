@@ -1,6 +1,6 @@
 import {DurableObject,WorkerEntrypoint} from 'cloudflare:workers';
 import {Buffer} from 'node:buffer';
-import {verify,createPublicKey} from 'node:crypto';
+import {verify,createPublicKey,createHmac,timingSafeEqual} from 'node:crypto';
 import {attest,trustData} from './attest.mjs';
 import {allowed,normalizeRequest,providerReply} from './policy.mjs';
 import {isListed} from '../cloudflare/membership.mjs';
@@ -14,7 +14,9 @@ const random=()=>Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toStrin
 const envInt=(value,fallback)=>{const n=Number(value);return Number.isSafeInteger(n)&&n>0?n:fallback;};
 const dayKey=ms=>new Date(ms).toISOString().slice(0,10);
 const hourKey=ms=>new Date(ms).toISOString().slice(0,13);
-const LISTED_CACHE_MS=15_000;
+const LISTED_CACHE_MS=20_000;
+const SESSION_TTL_MS=900_000;
+const RECENT_PRUNE_MS=10_000;
 const MAINNET_GENESIS='5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const GENESIS_CACHE_MS=3_600_000;
 
@@ -32,6 +34,13 @@ async function limitedBody(req,limit){
 
 const parseSpki=spki=>createPublicKey({key:Buffer.from(spki,'base64'),format:'der',type:'spki'});
 const verifyWithKey=(keyObj,message,signature)=>verify('sha256',Buffer.from(message),keyObj,Buffer.from(signature,'base64'));
+export function verifySessionProof(secret,message,signature){
+  if(!secret || typeof signature!=='string' || signature.length===0 || signature.length>128 || !/^[A-Za-z0-9+/]+={0,2}$/.test(signature))return false;
+  const expected=createHmac('sha256',secret).update(message).digest();
+  const actual=Buffer.from(signature,'base64');
+  if(actual.length!==expected.length)return false;
+  return timingSafeEqual(actual,expected);
+}
 
 export default {async fetch(req,env){
   const url=new URL(req.url);
@@ -53,8 +62,12 @@ export class ListingRegistry extends WorkerEntrypoint {
   async listed(payer,url){
     keybytes(payer);
     const device=this.env.DEVICES.get(this.env.DEVICES.idFromName(payer));
-    if(!await device.enrolled())return false;
-    if(!(await this.env.REGISTRY_LIMIT.limit({key:payer})).success)throw Error('Listing check busy');
+    const [isEnrolled,limit]=await Promise.all([
+      device.enrolled(),
+      this.env.REGISTRY_LIMIT.limit({key:payer}),
+    ]);
+    if(!isEnrolled)return false;
+    if(!limit.success)throw Error('Listing check busy');
     return isListed(payer,url,fetch,this.env.TRITON_MAINNET_RPC);
   }
 }
@@ -74,6 +87,20 @@ export class Device extends DurableObject{
     this.listedUntil=0;
     this.unlistedUntil=0;
     this.lastPrunedHour=undefined;
+    this.lastRecentPrune=0;
+    this.sessionSecret=null;
+    this.sessionUntil=0;
+  }
+  clearSession(){
+    this.sessionSecret=null;
+    this.sessionUntil=0;
+  }
+  mintSession(key,now=Date.now()){
+    const secret=Buffer.from(crypto.getRandomValues(new Uint8Array(32)));
+    const until=Math.min(key.until,now+SESSION_TTL_MS);
+    this.sessionSecret=secret;
+    this.sessionUntil=until;
+    return {sessionKey:secret.toString('base64'),sessionUntil:until};
   }
   allowCommunityBuilds(){
     return this.env.ALLOW_COMMUNITY_BUILDS==='true';
@@ -127,10 +154,11 @@ export class Device extends DurableObject{
   async loadKey(){
     if(this.cachedKey===undefined)this.cachedKey=await this.ctx.storage.get('key')??null;
     const key=this.cachedKey;
-    if(!key||key.until<=Date.now())return null;
+    if(!key||key.until<=Date.now()){this.clearSession();return null;}
     if(key.tier==='community'){
-      if(!this.allowCommunityBuilds())return null;
+      if(!this.allowCommunityBuilds()){this.clearSession();return null;}
     }else if((key.versionCode||0)<this.minVersionCode()){
+      this.clearSession();
       return null;
     }
     return key;
@@ -178,7 +206,9 @@ export class Device extends DurableObject{
           this.verifyKeyObj=undefined;
           this.listedUntil=0;
           this.unlistedUntil=0;
-          return ok({enrolled:true,tier:key.tier||'official'});
+          this.clearSession();
+          const session=this.mintSession(key);
+          return ok({enrolled:true,tier:key.tier||'official',...session});
         }
         return reply(403,'Expired enrollment');
       }
@@ -188,19 +218,40 @@ export class Device extends DurableObject{
       const nonce=req.headers.get('NPN-Nonce'),ts=Number(req.headers.get('NPN-Time')),sig=req.headers.get('NPN-Proof');
       if(!/^[a-f0-9]{32}$/.test(nonce||'')||!Number.isSafeInteger(ts)||Math.abs(Date.now()-ts)>45000||!sig||sig.length>128)return reply(403,'Invalid device proof');
       const hash=Buffer.from(await crypto.subtle.digest('SHA-256',raw)).toString('hex');
-      if(!verifyWithKey(this.keyObjectFor(key.spki),'NPN RPC v1\n'+payer+'\n'+ts+'\n'+nonce+'\n'+hash,sig))return reply(403,'Invalid device proof');
+      const signedMessage='NPN RPC v1\n'+payer+'\n'+ts+'\n'+nonce+'\n'+hash;
+      const useSession=req.headers.get('NPN-Session')==='1';
+      if(useSession){
+        if(!this.sessionSecret||Date.now()>=this.sessionUntil){
+          this.clearSession();
+          return reply(401,'Session expired');
+        }
+        if(!verifySessionProof(this.sessionSecret,signedMessage,sig))return reply(403,'Invalid device proof');
+      }else{
+        if(!verifyWithKey(this.keyObjectFor(key.spki),signedMessage,sig))return reply(403,'Invalid device proof');
+      }
       const now=Date.now();
       const b=path==='/'?normalizeRequest(JSON.parse(raw)):null;
       const isHeavy=b?.method==='getTransaction';
-      this.sql.exec('DELETE FROM recent WHERE ts < ?',now-95000);
+      if(now-this.lastRecentPrune>=RECENT_PRUNE_MS){
+        this.sql.exec('DELETE FROM recent WHERE ts < ?',now-95000);
+        this.lastRecentPrune=now;
+      }
       if(this.sql.exec('SELECT 1 FROM recent WHERE nonce=?',nonce).toArray().length)return reply(403,'Repeated request');
       const minCount=this.sql.exec('SELECT count(*) AS n FROM recent WHERE ts>?',now-60000).one().n;
       if(minCount>=quotas.listed.rpm){console.warn('Device RPC rate limit',tier,'rpm');return reply(429,'Device rate limit');}
       const heavyMinCount=isHeavy?this.sql.exec('SELECT count(*) AS n FROM recent WHERE ts>? AND heavy=1',now-60000).one().n:0;
       if(isHeavy && heavyMinCount>=quotas.listed.heavyRpm){console.warn('Device RPC heavy rate limit',tier);return reply(429,'Device rate limit');}
       this.sql.exec('INSERT INTO recent (nonce, ts, heavy) VALUES (?, ?, ?)',nonce,now,isHeavy?1:0);
-      const trust=await trustData();if(key.serials.some(s=>Object.hasOwn(trust.revoked,s)))return reply(403,'Device credential revoked');
-      if(path==='/status')return ok({enrolled:true,tier});
+      const trust=await trustData();if(key.serials.some(s=>Object.hasOwn(trust.revoked,s))){this.clearSession();return reply(403,'Device credential revoked');}
+      if(path==='/status'){
+        if(!useSession){
+          const session=(this.sessionSecret && now<this.sessionUntil-60_000)
+            ? {sessionKey:this.sessionSecret.toString('base64'),sessionUntil:this.sessionUntil}
+            : this.mintSession(key,now);
+          return ok({enrolled:true,tier,...session});
+        }
+        return ok({enrolled:true,tier});
+      }
       const upstream=this.env.TRITON_MAINNET_RPC;
       if(!upstream)return reply(503,'Managed RPC unavailable');
       if(!allowed(b,payer,true)){

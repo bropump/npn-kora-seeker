@@ -82,12 +82,24 @@ final class Rpc {
         }
     }
 
+    /** Direct loopback HTTP/1.1 keep-alive path for in-process Relay -> Kora traffic (no PeerTls hop). */
+    static JSONObject forwardDirect(int port, JSONObject body, String token, int timeout) throws Exception {
+        if (port <= 0 || port > 65535) throw new IllegalArgumentException("Invalid local Kora port");
+        HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:" + port).openConnection(Proxy.NO_PROXY);
+        c.setInstanceFollowRedirects(false);
+        return execute(c, body, token, timeout);
+    }
+
     private static JSONObject forwardOnce(JSONObject body, String token, int timeout, SSLSocketFactory socketFactory) throws Exception {
         HttpsURLConnection c = (HttpsURLConnection) new URL("https://127.0.0.1:8788").openConnection(Proxy.NO_PROXY);
         c.setSSLSocketFactory(socketFactory);
         // Trust is pinned exclusively to the app's self-signed Keystore certificate above.
         c.setHostnameVerifier((host, session) -> host.equals("127.0.0.1"));
         c.setInstanceFollowRedirects(false);
+        return execute(c, body, token, timeout);
+    }
+
+    private static JSONObject execute(HttpURLConnection c, JSONObject body, String token, int timeout) throws Exception {
         byte[] payload = body.toString().getBytes(StandardCharsets.UTF_8);
         boolean ok = false;
         try {

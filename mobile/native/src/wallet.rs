@@ -12,8 +12,7 @@ struct SignerInner {
 }
 
 impl SignerInner {
-    fn sign(&self, message: &[u8]) -> Result<Signature> {
-        let mut env = self.vm.attach_current_thread()?;
+    fn sign_with_env(&self, env: &mut JNIEnv, message: &[u8]) -> Result<Signature> {
         let data = env.byte_array_from_slice(message)?;
         let result = env.call_method(self.handle.as_obj(), "sign", "([B)[B", &[JValue::Object(&data)]);
         if env.exception_check()? {
@@ -26,8 +25,12 @@ impl SignerInner {
         Ok(sig)
     }
 
-    fn record_sponsorship(&self, signature: &Signature, payment: &str) -> Result<()> {
+    fn sign(&self, message: &[u8]) -> Result<Signature> {
         let mut env = self.vm.attach_current_thread()?;
+        self.sign_with_env(&mut env, message)
+    }
+
+    fn record_sponsorship_with_env(&self, env: &mut JNIEnv, signature: &Signature, payment: &str) -> Result<()> {
         let sig = env.new_string(signature.to_string())?;
         let receiver = env.new_string(payment)?;
         let logged = env.call_method(self.handle.as_obj(), "recordSponsorship", "(Ljava/lang/String;Ljava/lang/String;)V", &[(&sig).into(), (&receiver).into()]);
@@ -82,8 +85,9 @@ impl SolanaSigner for Wallet {
         let payment = self.payment.clone();
         let data = message.to_vec();
         tokio::task::spawn_blocking(move || -> Result<Signature> {
-            let signature = inner.sign(&data)?;
-            inner.record_sponsorship(&signature, &payment)?;
+            let mut env = inner.vm.attach_current_thread()?;
+            let signature = inner.sign_with_env(&mut env, &data)?;
+            inner.record_sponsorship_with_env(&mut env, &signature, &payment)?;
             Ok(signature)
         })
         .await
