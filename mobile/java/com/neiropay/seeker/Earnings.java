@@ -20,6 +20,7 @@ final class Earnings extends SQLiteOpenHelper {
     private static final int DATABASE_VERSION = 3;
     private static final int MAX_ATTEMPTS = 24;
     private static final int MAX_EVENTS_PER_PAYER = 2000;
+    private static final int HISTORY_LIMIT = 150;
     private static final int PRUNE_EVERY = 50;
     private static Earnings instance;
 
@@ -150,8 +151,10 @@ final class Earnings extends SQLiteOpenHelper {
                         db.execSQL("UPDATE receipts SET purpose=? WHERE signature=? AND payer=?", new Object[]{purpose,sig,payer});
                     if ((eventWrites.incrementAndGet() % PRUNE_EVERY) == 0) {
                         db.execSQL(
-                            "DELETE FROM events WHERE payer=? AND (method!='estimateTransactionFee' OR ts<?) AND id NOT IN (SELECT id FROM events WHERE payer=? ORDER BY id DESC LIMIT " + MAX_EVENTS_PER_PAYER + ")",
-                            new Object[]{payer, ts - 86_400_000L, payer});
+                            "DELETE FROM events WHERE payer=? AND (method!='estimateTransactionFee' OR ts<?) " +
+                            "AND id NOT IN (SELECT id FROM events WHERE payer=? ORDER BY id DESC LIMIT " + MAX_EVENTS_PER_PAYER + ") " +
+                            "AND id NOT IN (SELECT id FROM events WHERE payer=? AND method='estimateTransactionFee' AND ok=1 ORDER BY id DESC LIMIT " + HISTORY_LIMIT + ")",
+                            new Object[]{payer, ts - 86_400_000L, payer, payer});
                     }
                 } catch (Throwable ignored) {}
             });
@@ -252,7 +255,7 @@ final class Earnings extends SQLiteOpenHelper {
 
     private List<EventRow> recentEvents(SQLiteDatabase db, String payer, String filter) {
         List<EventRow> events = new ArrayList<>();
-        try (Cursor c = db.rawQuery("SELECT id,ts,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code,purpose FROM events WHERE payer=?" + filter + " ORDER BY id DESC LIMIT 150", new String[]{payer})) {
+        try (Cursor c = db.rawQuery("SELECT id,ts,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code,purpose FROM events WHERE payer=?" + filter + " ORDER BY id DESC LIMIT " + HISTORY_LIMIT, new String[]{payer})) {
             while (c.moveToNext()) {
                 long id = c.getLong(0);
                 long ts = c.getLong(1);

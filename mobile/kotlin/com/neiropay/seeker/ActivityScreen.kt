@@ -63,6 +63,19 @@ private data class ActivityEntry(
     val row: Earnings.EventRow
 )
 
+private fun activityEntries(snapshot: Earnings.AnalyticsSnapshot, filterIndex: Int): List<ActivityEntry> {
+    fun payments() = snapshot.payments.map { ActivityEntry("p-${it.signature}", ActivityKind.Payment, it) }
+    fun quotes() = snapshot.quotes.map { ActivityEntry("q-${it.id}", ActivityKind.Quote, it) }
+    return when (filterIndex) {
+        1 -> payments()
+        2 -> quotes()
+        3 -> snapshot.events.map { ActivityEntry("c-${it.id}", ActivityKind.Call, it) }
+        else -> (payments() + quotes()).sortedWith(
+            compareByDescending<ActivityEntry> { it.row.timestampMs }.thenByDescending { it.row.id }
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
@@ -85,33 +98,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
     } else -1
 
     val entries = remember(snap, filterIndex) {
-        if (snap == null) emptyList()
-        else when (filterIndex) {
-            1 -> snap.payments.mapIndexed { idx, row ->
-                ActivityEntry("p-${row.signature}-$idx", ActivityKind.Payment, row)
-            }
-            2 -> snap.quotes.map { row ->
-                ActivityEntry("q-${row.id}", ActivityKind.Quote, row)
-            }
-            3 -> snap.events.map { row ->
-                ActivityEntry("c-${row.id}", ActivityKind.Call, row)
-            }
-            else -> {
-                val paymentSigs = HashSet<String>(snap.payments.size * 2)
-                val merged = ArrayList<ActivityEntry>(snap.payments.size + snap.events.size)
-                snap.payments.forEachIndexed { idx, row ->
-                    if (row.signature.isNotEmpty()) paymentSigs.add(row.signature)
-                    merged.add(ActivityEntry("p-${row.signature}-$idx", ActivityKind.Payment, row))
-                }
-                snap.events.forEach { row ->
-                    if (row.method in setOf("configurationProbe", "legacyEstimate") || (row.signature.isNotEmpty() && paymentSigs.contains(row.signature))) return@forEach
-                    val kind = if (row.method == "estimateTransactionFee") ActivityKind.Quote else ActivityKind.Call
-                    merged.add(ActivityEntry("e-${row.id}", kind, row))
-                }
-                merged.sortWith(compareByDescending<ActivityEntry> { it.row.timestampMs }.thenByDescending { it.row.id })
-                merged
-            }
-        }
+        if (snap == null) emptyList() else activityEntries(snap, filterIndex)
     }
 
     PullToRefreshBox(
@@ -165,7 +152,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                     containerColor = npn.solTileContainer,
                     label = "Quotes",
                     value = totalQuotes.toString(),
-                    subLabel = if (quotes24h > 0) "+$quotes24h in 24h" else "Fee checks",
+                    subLabel = if (quotes24h > 0) "+$quotes24h in 24h" else "Transaction quotes",
                     icon = {
                         Box(
                             modifier = Modifier
@@ -300,7 +287,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
 
         // 3. Filter Segmented Row
         item(key = "filters") {
-            val filters = listOf("All", "Payments", "Quotes", "Calls")
+            val filters = listOf("Recent", "Payments", "Quotes", "Calls")
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 filters.forEachIndexed { index, label ->
                     SegmentedButton(
@@ -328,7 +315,12 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No activity yet",
+                            text = when (filterIndex) {
+                                1 -> "No payments yet"
+                                2 -> "No quotes yet"
+                                3 -> "No calls yet"
+                                else -> "No quotes or payments yet"
+                            },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
