@@ -21,7 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -30,6 +30,7 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -62,6 +63,7 @@ private data class ActivityEntry(
     val row: Earnings.EventRow
 )
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
     val npn = LocalNpnColors.current
@@ -112,11 +114,16 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
         }
     }
 
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+    PullToRefreshBox(
+        isRefreshing = state.refreshingActivity,
+        onRefresh = callbacks::onRefreshActivity,
+        modifier = Modifier.fillMaxSize()
     ) {
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
         // 1. 2x2 Equal-Height KPI Grid
         item(key = "kpi-row-1") {
             Row(
@@ -255,25 +262,6 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
-                            IconButton(
-                                onClick = callbacks::onRefreshActivity,
-                                enabled = !state.refreshingActivity,
-                                modifier = Modifier.size(32.dp)
-                            ) {
-                                if (state.refreshingActivity) {
-                                    CircularProgressIndicator(
-                                        modifier = Modifier.size(16.dp),
-                                        strokeWidth = 2.dp
-                                    )
-                                } else {
-                                    Icon(
-                                        painter = painterResource(R.drawable.ms_refresh),
-                                        contentDescription = "Refresh activity",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
                         }
                     }
 
@@ -359,6 +347,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
 
         item(key = "bottom-space") {
             Spacer(Modifier.height(6.dp))
+        }
         }
     }
 }

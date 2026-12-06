@@ -73,6 +73,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -351,28 +352,6 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                             )
                         }
                     }
-                },
-                actions = {
-                    if (state.walletCreated) {
-                        IconButton(
-                            onClick = callbacks::onRefreshBalances,
-                            enabled = !state.refreshingBalances
-                        ) {
-                            if (state.refreshingBalances) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(18.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(
-                                    painter = painterResource(R.drawable.ms_refresh),
-                                    contentDescription = "Refresh balances",
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                        }
-                    }
-                    Spacer(Modifier.width(4.dp))
                 }
             )
         },
@@ -504,7 +483,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun NodeTab(
     state: MainScreenState,
@@ -516,13 +495,18 @@ private fun NodeTab(
     var copiedUrl by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    PullToRefreshBox(
+        isRefreshing = state.refreshingBalances,
+        onRefresh = callbacks::onRefreshBalances,
+        modifier = Modifier.fillMaxSize()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         // 1. Flagship Google Wallet-grade Hero Card
         Box(
             modifier = Modifier
@@ -937,6 +921,7 @@ private fun NodeTab(
         }
 
         Spacer(Modifier.height(6.dp))
+        }
     }
 }
 
@@ -1144,19 +1129,25 @@ private fun ListingStatusChip(badge: String) {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
     val npn = LocalNpnColors.current
     val scope = rememberCoroutineScope()
     var copiedAddr by remember { mutableStateOf(false) }
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+    PullToRefreshBox(
+        isRefreshing = state.refreshingBalances,
+        onRefresh = callbacks::onRefreshBalances,
+        modifier = Modifier.fillMaxSize()
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
         // 1. Operator Wallet Card (single source of truth for balances & address copy)
         Box(
             modifier = Modifier
@@ -1294,6 +1285,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
         )
 
         Spacer(Modifier.height(6.dp))
+        }
     }
 }
 

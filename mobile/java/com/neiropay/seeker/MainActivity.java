@@ -211,10 +211,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 }
             }
             @Override public void onTabSelected(int index) {
-                if (index == 1) refreshActivity();
+                if (index == 1) refreshActivity(false);
             }
             @Override public void onRefreshActivity() {
-                refreshActivity();
+                refreshActivity(true);
             }
             @Override public void onOpenTx(String signature) {
                 if (signature == null || signature.isEmpty()) return;
@@ -230,7 +230,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         });
 
         if (!settingsError.isEmpty()) note(settingsError);
-        refreshActivity();
+        refreshActivity(false);
     }
 
     private void openListing(boolean leave) {
@@ -436,17 +436,29 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void balance() {
         refreshSoon();
+        if (operatorInfo().optString("payer").isEmpty()) {
+            uiState.setRefreshingBalances(false);
+            return;
+        }
         readBalance(true);
     }
 
-    private void refreshActivity() {
+    private void refreshActivity(boolean syncChain) {
         String pub = operatorInfo().optString("payer");
-        if (pub.isEmpty()) return;
-        uiState.setRefreshingActivity(true);
+        if (pub.isEmpty()) {
+            uiState.setRefreshingActivity(false);
+            return;
+        }
+        if (syncChain) uiState.setRefreshingActivity(true);
+        String endpoint = savedRpc();
         io.execute(() -> {
             Earnings.AnalyticsSnapshot snap = null;
             try {
-                snap = Earnings.get(MainActivity.this).snapshot(pub);
+                Earnings tracker = Earnings.get(MainActivity.this);
+                if (syncChain) {
+                    try { tracker.sync(endpoint, pub); } catch (Exception ignored) {}
+                }
+                snap = tracker.snapshot(pub);
             } catch (Exception ignored) {}
             final Earnings.AnalyticsSnapshot result = snap;
             ui.post(() -> {
@@ -472,14 +484,21 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         return verifier.verify(raw, 43 + n, 64);
     }
 
-    private void readBalance(boolean announce) {
+    private void readBalance(boolean userPull) {
         JSONObject info = operatorInfo();
         String pub = info.optString("payer");
         String endpoint = savedRpc();
         String credential = secret;
-        if (pub.isEmpty() || readingBalance) return;
+        if (pub.isEmpty()) {
+            if (userPull) uiState.setRefreshingBalances(false);
+            return;
+        }
+        if (readingBalance) {
+            if (userPull) uiState.setRefreshingBalances(true);
+            return;
+        }
         readingBalance = true;
-        uiState.setRefreshingBalances(true);
+        if (userPull) uiState.setRefreshingBalances(true);
         nextBalance = SystemClock.elapsedRealtime() + 20000;
 
         io.execute(() -> {
@@ -601,8 +620,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     publishedUrl = chainUrl;
                     uiState.setCanLeave(canLeave);
                 }
-                refreshActivity();
-                if (announce) note("Balances refreshed.");
+                refreshActivity(false);
             });
         });
     }
