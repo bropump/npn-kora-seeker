@@ -170,6 +170,10 @@ internal class MainScreenState {
     var tomlDraft by mutableStateOf("")
     var bunnyConfirmOpen by mutableStateOf(false)
 
+    // Activity & Analytics
+    var analyticsSnapshot by mutableStateOf<Earnings.AnalyticsSnapshot?>(null)
+    var refreshingActivity by mutableStateOf(false)
+
     // Diagnostics
     var diagRpc by mutableStateOf(DiagResult())
     var diagPrice by mutableStateOf(DiagResult())
@@ -223,6 +227,10 @@ internal interface MainScreenCallbacks {
     fun onConfirmBunnyPreset()
     fun onApplySettings()
     fun onResetBuiltInRpc()
+    fun onTabSelected(index: Int)
+    fun onRefreshActivity()
+    fun onOpenTx(signature: String)
+    fun onCopySignature(signature: String)
 }
 
 internal object MainScreen {
@@ -290,7 +298,8 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
 
     LaunchedEffect(state.focusRpcNonce) {
         if (state.focusRpcNonce > 0) {
-            state.selectedTab = 2
+            state.selectedTab = 3
+            callbacks.onTabSelected(3)
             delay(80)
             val targetIdx = if (state.customToml.isNotBlank()) 3 else 2
             settingsListState.animateScrollToItem(targetIdx)
@@ -389,6 +398,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                 ) {
                     val items = listOf(
                         Triple("Node", R.drawable.ms_dns, R.drawable.ms_dns_fill1),
+                        Triple("Activity", R.drawable.ms_bar_chart, R.drawable.ms_bar_chart_fill1),
                         Triple("Wallet", R.drawable.ms_account_balance_wallet, R.drawable.ms_account_balance_wallet_fill1),
                         Triple("Settings", R.drawable.ms_settings, R.drawable.ms_settings_fill1)
                     )
@@ -400,6 +410,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                                 if (state.selectedTab != index) {
                                     focusManager.clearFocus()
                                     state.selectedTab = index
+                                    callbacks.onTabSelected(index)
                                 }
                             },
                             colors = NavigationBarItemDefaults.colors(
@@ -432,10 +443,14 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                 0 -> NodeTab(
                     state = state,
                     callbacks = callbacks,
-                    onOpenWallet = { state.selectedTab = 1 },
+                    onOpenWallet = {
+                        state.selectedTab = 2
+                        callbacks.onTabSelected(2)
+                    },
                     onJumpToNetworkSettings = { state.focusRpcNonce++ }
                 )
-                1 -> WalletTab(state = state, callbacks = callbacks)
+                1 -> ActivityTab(state = state, callbacks = callbacks)
+                2 -> WalletTab(state = state, callbacks = callbacks)
                 else -> SettingsTab(
                     state = state,
                     callbacks = callbacks,

@@ -5,6 +5,7 @@ import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
@@ -209,9 +210,27 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     note("RPC reset. Tap Apply settings to use it.");
                 }
             }
+            @Override public void onTabSelected(int index) {
+                if (index == 1) refreshActivity();
+            }
+            @Override public void onRefreshActivity() {
+                refreshActivity();
+            }
+            @Override public void onOpenTx(String signature) {
+                if (signature == null || signature.isEmpty()) return;
+                try {
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://orbmarkets.io/tx/" + signature)));
+                } catch (Exception e) {
+                    note("Unable to open transaction link.");
+                }
+            }
+            @Override public void onCopySignature(String signature) {
+                copy("Transaction signature", signature);
+            }
         });
 
         if (!settingsError.isEmpty()) note(settingsError);
+        refreshActivity();
     }
 
     private void openListing(boolean leave) {
@@ -420,6 +439,24 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         readBalance(true);
     }
 
+    private void refreshActivity() {
+        String pub = operatorInfo().optString("payer");
+        if (pub.isEmpty()) return;
+        uiState.setRefreshingActivity(true);
+        io.execute(() -> {
+            Earnings.AnalyticsSnapshot snap = null;
+            try {
+                snap = Earnings.get(MainActivity.this).snapshot(pub);
+            } catch (Exception ignored) {}
+            final Earnings.AnalyticsSnapshot result = snap;
+            ui.post(() -> {
+                if (isDestroyed()) return;
+                uiState.setRefreshingActivity(false);
+                if (result != null) uiState.setAnalyticsSnapshot(result);
+            });
+        });
+    }
+
     private static boolean verifyRecordSignature(byte[] address, byte[] recordBytes, byte[] raw, int n) throws Exception {
         if (n <= 0 || 107 + n > raw.length) return false;
         for (int i = 107 + n; i < raw.length; i++) if (raw[i] != 0) return false;
@@ -564,6 +601,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     publishedUrl = chainUrl;
                     uiState.setCanLeave(canLeave);
                 }
+                refreshActivity();
                 if (announce) note("Balances refreshed.");
             });
         });

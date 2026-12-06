@@ -19,6 +19,7 @@ final class Relay implements AutoCloseable {
     final String origin, payer, token;
     final int koraPort;
     final Runnable onNetworkReady;
+    final Earnings earnings;
     volatile boolean payments;
     volatile boolean policyVerified = true;
     synchronized void setPayments(boolean allowed) { if (payments != allowed) { payments = allowed; dropSocket(); } }
@@ -74,7 +75,7 @@ final class Relay implements AutoCloseable {
         return "https://" + u.getHost().toLowerCase(java.util.Locale.ROOT) + (u.getPort() < 0 || u.getPort() == 443 ? "" : ":" + u.getPort());
     }
     Relay(Context context, String origin, OperatorKey key, String token, int koraPort, boolean payments, Status status, Runnable onNetworkReady) {
-        this.payments = payments; this.origin = origin; this.key = key; this.token = token; this.koraPort = koraPort; this.status = status; this.onNetworkReady = onNetworkReady; this.payer = MainActivity.base58(key.address);
+        this.payments = payments; this.origin = origin; this.key = key; this.token = token; this.koraPort = koraPort; this.status = status; this.onNetworkReady = onNetworkReady; this.payer = MainActivity.base58(key.address); this.earnings = Earnings.get(context);
         network = context.getSystemService(ConnectivityManager.class); network.registerDefaultNetworkCallback(networkChange);
         thread = new Thread(this::run, "operator-relay"); thread.start();
     }
@@ -125,22 +126,48 @@ final class Relay implements AutoCloseable {
                                 if ((!payments || !policyVerified) && (method.equals("signTransaction") || method.equals("signAndSendTransaction"))) {
                                     poolSlots.release();
                                     JSONObject denied = new JSONObject().put("jsonrpc", "2.0").put("id", body.opt("id")).put("error", new JSONObject().put("code", -32601).put("message", "Operator has not enabled public sponsorship"));
-                                    w.sendText(new JSONObject().put("type", "reply").put("ticket", ticket).put("body", denied).toString()); return;
+                                    w.sendText(new JSONObject().put("type", "reply").put("ticket", ticket).put("body", denied).toString());
+                                    earnings.logEventAsync(payer, method, false, 0L, "", "", 0L, -32601);
+                                    return;
                                 }
                                 pool.execute(() -> {
+                                    long startedNs = System.nanoTime();
+                                    boolean ok = false;
+                                    int errCode = 0;
+                                    JSONObject reply = null;
                                     try {
-                                        JSONObject reply;
                                         try {
                                             if ((!policyVerified || !payments) && method.startsWith("sign")) throw new IllegalStateException();
                                             reply = koraPort > 0
                                                 ? Rpc.forwardDirect(koraPort, body, token, 100000)
                                                 : Rpc.forward(body, token, 100000);
                                             // Upstream transport errors can include the provider URL. Only return the error code publicly.
-                                            if (reply.has("error")) reply.put("error", new JSONObject().put("code", reply.getJSONObject("error").optInt("code", -32000)).put("message", publicError(reply.getJSONObject("error"))));
+                                            if (reply.has("error")) {
+                                                errCode = reply.getJSONObject("error").optInt("code", -32000);
+                                                reply.put("error", new JSONObject().put("code", errCode).put("message", publicError(reply.getJSONObject("error"))));
+                                            } else {
+                                                ok = true;
+                                            }
                                         } catch (Exception err) {
+                                            errCode = -32000;
                                             reply = new JSONObject().put("jsonrpc", "2.0").put("id", body.opt("id")).put("error", new JSONObject().put("code", -32000).put("message", "Local operator unavailable; reconcile prior requests before retry"));
                                         }
                                         if (!stopped && current == w) w.sendText(new JSONObject().put("type", "reply").put("ticket", ticket).put("body", reply).toString());
+                                        long latencyMs = Math.max(0L, (System.nanoTime() - startedNs) / 1_000_000L);
+                                        String sig = "", feeNeiroRaw = "";
+                                        long feeLamports = 0L;
+                                        if (ok && reply != null) {
+                                            JSONObject res = reply.optJSONObject("result");
+                                            if (res != null) {
+                                                if ("estimateTransactionFee".equals(method)) {
+                                                    feeNeiroRaw = res.optString("fee_in_token", "");
+                                                    feeLamports = res.optLong("fee_in_lamports", 0L);
+                                                } else if ("signTransaction".equals(method) || "signAndSendTransaction".equals(method)) {
+                                                    sig = res.optString("signature", "");
+                                                }
+                                            }
+                                        }
+                                        earnings.logEventAsync(payer, method, ok, latencyMs, sig, feeNeiroRaw, feeLamports, errCode);
                                     } catch (Exception ignored) {} finally { poolSlots.release(); }
                                 });
                             } else throw new IllegalArgumentException();
