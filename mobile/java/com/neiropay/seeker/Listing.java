@@ -76,12 +76,10 @@ final class Listing {
         localConfig = cfg;
         JSONObject v = cfg.getJSONObject("validation_config");
         sponsoredLimit = v.getLong("max_allowed_lamports"); livePolicy = v;
-        String managed = Relay.publicUrl("https://seeker.neiropay.com", address);
-        String legacy = Relay.managedOrigin(address) + "/";
-        if (!url.equals(managed) && !url.equals(legacy)) {
+        String shared = Relay.publicUrl(Relay.DEFAULT_ORIGIN, address, true);
+        if (!url.equals(shared)) {
             String host = new java.net.URI(url).getHost();
-            require(!"seeker.neiropay.com".equalsIgnoreCase(host) &&
-                !(host != null && host.startsWith("op-") && host.endsWith(".neiropay.com")), "Operator URL does not match your wallet");
+            require(!"relay.neiropay.com".equalsIgnoreCase(host), "Operator URL does not match your wallet");
             Future<JSONObject> pubFuture = Chain.IO.submit(() -> (JSONObject) Chain.call(url, "getConfig", new JSONObject()));
             JSONObject remote, pub;
             try {

@@ -25,22 +25,24 @@ final class Relay implements AutoCloseable {
     interface MembershipCheck { boolean allows(Relay source) throws Exception; }
     private final MembershipCheck membershipCheck;
     synchronized void setPayments(boolean allowed) { if (payments != allowed) { payments = allowed; dropSocket(); } }
-    static String managedOrigin(byte[] address) {
-        String alphabet = "abcdefghijklmnopqrstuvwxyz234567"; StringBuilder out = new StringBuilder(); int acc = 0, bits = 0;
-        for (byte v : address) { acc = acc << 8 | (v & 255); bits += 8; while (bits >= 5) { bits -= 5; out.append(alphabet.charAt((acc >> bits) & 31)); } acc &= (1 << bits) - 1; }
-        if (bits > 0) out.append(alphabet.charAt((acc << (5 - bits)) & 31));
-        return "https://op-" + out + ".neiropay.com";
-    }
     static final String DEFAULT_ORIGIN = "https://relay.neiropay.com";
-    static final String LEGACY_ORIGIN = "https://seeker.neiropay.com";
     static String savedOrigin(String value) {
-        return value.equals("NeiroPay") ? LEGACY_ORIGIN : origin(value);
+        if (value == null || value.isEmpty() || value.equals("NeiroPay")) return DEFAULT_ORIGIN;
+        String normalized = origin(value);
+        if (normalized.equals("https://seeker.neiropay.com")
+            || (normalized.startsWith("https://op-") && normalized.endsWith(".neiropay.com"))) {
+            return DEFAULT_ORIGIN;
+        }
+        return normalized;
     }
     static String publicUrl(String origin, byte[] address, boolean sharedRoutes) {
-        if (sharedRoutes) return origin + "/" + MainActivity.base58(address);
+        if (sharedRoutes || DEFAULT_ORIGIN.equals(origin)) return origin + "/" + MainActivity.base58(address);
         return publicUrl(origin, address);
     }
-    static String publicUrl(String origin, byte[] address) { if (origin.equals("https://seeker.neiropay.com")) return origin + "/" + MainActivity.base58(address); return origin.equals(managedOrigin(address)) ? origin + "/" : origin + "/kora/" + MainActivity.base58(address); }
+    static String publicUrl(String origin, byte[] address) {
+        if (DEFAULT_ORIGIN.equals(origin)) return origin + "/" + MainActivity.base58(address);
+        return origin + "/kora/" + MainActivity.base58(address);
+    }
 
     final OperatorKey key;
     final Status status;
@@ -111,7 +113,7 @@ final class Relay implements AutoCloseable {
             final java.util.concurrent.atomic.AtomicBoolean authenticated = new java.util.concurrent.atomic.AtomicBoolean();
             final java.util.concurrent.atomic.AtomicLong lastPong = new java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime());
             try {
-                WebSocket ws = new WebSocketFactory().setConnectionTimeout(8000).createSocket("wss" + origin.substring(5) + "/connect" + ((sharedRoutes || origin.equals(LEGACY_ORIGIN)) ? "/" + payer : ""));
+                WebSocket ws = new WebSocketFactory().setConnectionTimeout(8000).createSocket("wss" + origin.substring(5) + "/connect" + ((sharedRoutes || origin.equals(DEFAULT_ORIGIN)) ? "/" + payer : ""));
                 current = ws; ws.setPingInterval(15000).setFrameQueueSize(20).setMaxPayloadSize(65536);
                 ws.addListener(new WebSocketAdapter() {
                     public void onPongFrame(WebSocket w, WebSocketFrame f) { lastPong.set(android.os.SystemClock.elapsedRealtime()); }

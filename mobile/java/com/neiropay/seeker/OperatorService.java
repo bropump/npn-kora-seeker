@@ -55,7 +55,7 @@ public class OperatorService extends Service {
         } catch (Exception ignored) {}
     }
     private boolean managedRelay() {
-        return relayOrigin.equals("https://seeker.neiropay.com") || relayOrigin.equals(Relay.managedOrigin(operatorKey.address));
+        return Relay.DEFAULT_ORIGIN.equals(relayOrigin);
     }
     private void prewarmHotCaches() {
         Engine.prewarmPrices();
@@ -124,7 +124,6 @@ public class OperatorService extends Service {
             configPeer = currentPeer;
             localConfig = entry.localConfig;
             if (stopping || !url.equals(Relay.publicUrl(relayOrigin, operatorKey.address, sharedRoutes))) return;
-            if (entry.unchanged && managedRelay() && !ManagedRpc.URL.equals(sessionRpc)) ManagedRpc.ensureRelayEnrollment();
             if (entry.unchanged) {
                 bootstrapDelaySec = 15;
                 long verifiedAt = SystemClock.elapsedRealtime();
@@ -268,7 +267,7 @@ public class OperatorService extends Service {
             OperatorKey key = new OperatorKey(OperatorKey.MAINNET); key.earnings = Earnings.get(this);
             node = new JSONObjectHolder();
             node.value.put("payer", MainActivity.base58(key.address)).put("storage", key.protection).put("genesis", OperatorKey.MAINNET);
-            String selected = settings.optString("relay", Relay.DEFAULT_ORIGIN); sharedRoutes = settings.optBoolean("sharedRoutes", selected.equals(Relay.DEFAULT_ORIGIN)); relayOrigin = Relay.savedOrigin(selected); publicPayments = settings.optBoolean("publicPayments", false); node.value.put("publicPayments", publicPayments); operatorKey = key; peerToken = token;
+            String selected = settings.optString("relay", Relay.DEFAULT_ORIGIN); relayOrigin = Relay.savedOrigin(selected); sharedRoutes = Relay.DEFAULT_ORIGIN.equals(relayOrigin) || settings.optBoolean("sharedRoutes", false); publicPayments = settings.optBoolean("publicPayments", false); node.value.put("publicPayments", publicPayments); operatorKey = key; peerToken = token;
             if (!relayOrigin.isEmpty()) node.value.put("url", Relay.publicUrl(relayOrigin, key.address, sharedRoutes));
             String result = Engine.run(this, settings.getString("config"), rpc, OperatorKey.MAINNET, key, key.address, token, jup);
             if (!stopping) throw new IllegalStateException(result == null || result.isEmpty() ? "Kora exited" : result);

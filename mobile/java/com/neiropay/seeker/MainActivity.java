@@ -344,11 +344,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         try {
             String endpoint = uiState.getRpcInput().trim();
             Chain.requireHttps(endpoint);
-            String relayOrigin = Relay.origin(uiState.getRelayInput().trim());
+            String relayOrigin = Relay.savedOrigin(uiState.getRelayInput().trim());
             if (relayOrigin.isEmpty()) relayOrigin = Relay.DEFAULT_ORIGIN;
             String previous = Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN));
             boolean sharedRoutes = relayOrigin.equals(Relay.DEFAULT_ORIGIN)
-                || (!relayOrigin.equals(Relay.LEGACY_ORIGIN) && (!relayOrigin.equals(previous) || saved.optBoolean("sharedRoutes", !saved.has("relay"))));
+                || (!relayOrigin.equals(previous) || saved.optBoolean("sharedRoutes", !saved.has("relay")));
             String cfg = config();
             if (secret.isEmpty()) {
                 byte[] random = new byte[32];
