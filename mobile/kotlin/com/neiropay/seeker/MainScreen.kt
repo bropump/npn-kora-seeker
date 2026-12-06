@@ -11,7 +11,6 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -19,7 +18,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -53,6 +51,8 @@ import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.FilledIconToggleButton
+import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -101,6 +101,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -491,94 +492,60 @@ private fun NodeTab(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-        // 1. Flagship Google Wallet-grade Hero Card
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(32.dp))
-                .npnHeroBackdrop(npn)
+        Column(
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(22.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp)
+            Text(
+                text = listOfNotNull("Solana mainnet", state.pricingBadge(), "Community build".takeIf { state.isCustomPackage }).joinToString(" · "),
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center
+            )
+            OperatorPowerButton(state, callbacks)
+            Text(
+                text = state.statusHeadline,
+                style = MaterialTheme.typography.headlineSmall,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.semantics {
+                    heading()
+                    liveRegion = LiveRegionMode.Polite
+                }
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("SOLANA MAINNET", style = MaterialTheme.typography.labelSmall, color = npn.heroSubtext)
-                        Text(
-                            text = state.statusHeadline,
-                            style = MaterialTheme.typography.headlineSmall,
-                            color = npn.onHeroContainer,
-                            maxLines = 1,
-                            softWrap = false,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.semantics {
-                                heading()
-                                liveRegion = LiveRegionMode.Polite
-                            }
-                        )
-                        Text(
-                            text = state.pricingBadge(),
-                            style = MaterialTheme.typography.labelMedium.tabular(),
-                            color = npn.heroAccent,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    OperatorPowerButton(state, callbacks)
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    var truncated by remember(state.statusSubtitle) { mutableStateOf(false) }
-                    var showDetail by remember { mutableStateOf(false) }
-                    Text(
-                        text = state.statusSubtitle,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = npn.heroSubtext,
-                        modifier = Modifier.weight(1f).clickable(enabled = truncated) { showDetail = true },
-                        minLines = 2,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                        onTextLayout = { truncated = it.hasVisualOverflow }
+                var truncated by remember(state.statusSubtitle) { mutableStateOf(false) }
+                var showDetail by remember { mutableStateOf(false) }
+                Text(
+                    text = state.statusSubtitle,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = if (state.setupActionLabel.isEmpty()) TextAlign.Center else TextAlign.Start,
+                    modifier = Modifier.weight(1f).clickable(enabled = truncated) { showDetail = true },
+                    minLines = 2,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    onTextLayout = { truncated = it.hasVisualOverflow }
+                )
+                if (showDetail) {
+                    AlertDialog(
+                        onDismissRequest = { showDetail = false },
+                        title = { Text(state.statusHeadline) },
+                        text = { Text(state.statusSubtitle) },
+                        confirmButton = { TextButton(onClick = { showDetail = false }) { Text("Close") } }
                     )
-                    if (showDetail) {
-                        AlertDialog(
-                            onDismissRequest = { showDetail = false },
-                            title = { Text(state.statusHeadline) },
-                            text = { Text(state.statusSubtitle) },
-                            confirmButton = { TextButton(onClick = { showDetail = false }) { Text("Close") } }
-                        )
-                    }
-                    if (state.setupActionLabel.isNotEmpty()) {
-                        Button(
-                            onClick = callbacks::onSetupAction,
-                            colors = ButtonDefaults.buttonColors(containerColor = npn.heroAccent, contentColor = npn.onHeroAccent),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                        ) {
-                            Text(state.setupActionLabel, maxLines = 1, style = MaterialTheme.typography.labelLarge)
-                        }
-                    }
                 }
-
-                if (state.isCustomPackage) {
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        HeroGlassPill(text = "Community build")
-                    }
+                if (state.setupActionLabel.isNotEmpty()) {
+                    FilledTonalButton(
+                        onClick = callbacks::onSetupAction,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                    ) { Text(state.setupActionLabel, maxLines = 1, style = MaterialTheme.typography.labelLarge) }
                 }
-
             }
         }
 
@@ -719,33 +686,31 @@ private fun NodeTab(
 
 @Composable
 private fun OperatorPowerButton(state: MainScreenState, callbacks: MainScreenCallbacks) {
-    val npn = LocalNpnColors.current
+    val dark = LocalNpnColors.current.isDark
+    val ink = if (dark) Color(0xFFE6E6E6) else Color(0xFF262626)
+    val paper = if (dark) Color(0xFF292929) else Color(0xFFEEEEEE)
     val enabled = if (state.isActive) state.stopEnabled else state.startEnabled
-    val label = if (state.isActive) "Stop operator" else "Start operator"
-    val live = state.isRunningLive
-    Box(
-        modifier = Modifier.size(88.dp).background(npn.heroGlass, CircleShape),
-        contentAlignment = Alignment.Center
-    ) {
-        Surface(
-            onClick = if (state.isActive) callbacks::onStopNode else callbacks::onStartNode,
+    Box(modifier = Modifier.size(124.dp), contentAlignment = Alignment.Center) {
+        FilledIconToggleButton(
+            checked = state.isActive,
+            onCheckedChange = { on -> if (on) callbacks.onStartNode() else callbacks.onStopNode() },
+            modifier = Modifier.size(112.dp),
             enabled = enabled,
-            modifier = Modifier.size(74.dp),
             shape = CircleShape,
-            color = if (live) npn.heroAccent else npn.heroGlass,
-            contentColor = if (live) npn.onHeroAccent else npn.onHeroContainer,
-            border = BorderStroke(1.dp, if (enabled) npn.heroAccent else npn.heroGlassBorder)
+            colors = IconButtonDefaults.filledIconToggleButtonColors(
+                containerColor = paper, contentColor = ink,
+                checkedContainerColor = ink, checkedContentColor = paper,
+                disabledContainerColor = paper, disabledContentColor = ink.copy(alpha = 0.38f)
+            )
         ) {
-            Box(contentAlignment = Alignment.Center) {
-                Icon(
-                    painter = painterResource(R.drawable.ms_power_settings_new),
-                    contentDescription = label,
-                    modifier = Modifier.size(36.dp)
-                )
-            }
+            Icon(
+                painter = painterResource(R.drawable.ms_power_settings_new),
+                contentDescription = if (state.isActive) "Stop operator" else "Start operator",
+                modifier = Modifier.size(52.dp)
+            )
         }
         if (state.isTransitioning) {
-            CircularProgressIndicator(modifier = Modifier.size(86.dp), color = npn.heroAccent, strokeWidth = 2.dp)
+            CircularProgressIndicator(modifier = Modifier.size(122.dp), color = ink, strokeWidth = 2.dp)
         }
     }
 }
@@ -925,22 +890,6 @@ private fun NetworkListing(state: MainScreenState, callbacks: MainScreenCallback
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun HeroGlassPill(text: String) {
-    val npn = LocalNpnColors.current
-    Surface(
-        shape = CircleShape,
-        color = npn.heroGlass,
-        contentColor = npn.onHeroContainer
-    ) {
-        Text(
-            text = text,
-            style = MaterialTheme.typography.labelMedium,
-            modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
-        )
     }
 }
 
