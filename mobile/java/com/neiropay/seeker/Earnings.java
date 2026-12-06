@@ -48,28 +48,22 @@ final class Earnings extends SQLiteOpenHelper {
     }
 
     static final class AnalyticsSnapshot {
-        final int totalPayments, payments24h, totalQuotes, quotes24h, totalRequests24h, successRequests24h;
-        final long avgLatencyMs;
-        final int[] hourlyCounts;
+        final int totalPayments, payments24h, totalQuotes, quotes24h;
+        final int[] hourlyQuotes;
         final int[] hourlyPayments;
         final List<EventRow> payments;
-        final List<EventRow> events, quotes;
+        final List<EventRow> quotes;
 
         AnalyticsSnapshot(int totalPayments, int payments24h, int totalQuotes, int quotes24h,
-                          int totalRequests24h, int successRequests24h, long avgLatencyMs,
-                          int[] hourlyCounts, int[] hourlyPayments,
-                          List<EventRow> payments, List<EventRow> events, List<EventRow> quotes) {
+                          int[] hourlyQuotes, int[] hourlyPayments,
+                          List<EventRow> payments, List<EventRow> quotes) {
             this.totalPayments = totalPayments;
             this.payments24h = payments24h;
             this.totalQuotes = totalQuotes;
             this.quotes24h = quotes24h;
-            this.totalRequests24h = totalRequests24h;
-            this.successRequests24h = successRequests24h;
-            this.avgLatencyMs = avgLatencyMs;
-            this.hourlyCounts = hourlyCounts;
+            this.hourlyQuotes = hourlyQuotes;
             this.hourlyPayments = hourlyPayments;
             this.payments = payments;
-            this.events = events;
             this.quotes = quotes;
         }
     }
@@ -134,7 +128,10 @@ final class Earnings extends SQLiteOpenHelper {
 
     void logEventAsync(String payer, String method, boolean ok, long latencyMs,
                        String signature, String feeNeiroRaw, long feeLamports, int errorCode, String purpose) {
-        if (payer == null || payer.isEmpty() || method == null || method.isEmpty()) return;
+        if (payer == null || payer.isEmpty() || !ok) return;
+        boolean quote = "estimateTransactionFee".equals(method);
+        boolean payment = "signTransaction".equals(method) || "signAndSendTransaction".equals(method);
+        if (!quote && !(payment && signature != null && !signature.isEmpty() && !purpose.isEmpty())) return;
         final long ts = System.currentTimeMillis();
         final long lat = Math.max(0L, latencyMs);
         final String sig = signature == null ? "" : signature;
@@ -144,11 +141,13 @@ final class Earnings extends SQLiteOpenHelper {
             eventWriter.execute(() -> {
                 try {
                     SQLiteDatabase db = getWritableDatabase();
+                    if (payment) {
+                        db.execSQL("UPDATE receipts SET purpose=? WHERE signature=? AND payer=?", new Object[]{purpose, sig, payer});
+                        return;
+                    }
                     db.execSQL(
                         "INSERT INTO events(ts,payer,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code,purpose) VALUES(?,?,?,?,?,?,?,?,?,?)",
                         new Object[]{ts, payer, method, ok ? 1 : 0, lat, sig, fee, lamps, errorCode, purpose});
-                    if (ok && !sig.isEmpty() && !purpose.isEmpty())
-                        db.execSQL("UPDATE receipts SET purpose=? WHERE signature=? AND payer=?", new Object[]{purpose,sig,payer});
                     if ((eventWrites.incrementAndGet() % PRUNE_EVERY) == 0) {
                         db.execSQL(
                             "DELETE FROM events WHERE payer=? AND (method!='estimateTransactionFee' OR ts<?) " +
@@ -171,19 +170,17 @@ final class Earnings extends SQLiteOpenHelper {
     }
 
     AnalyticsSnapshot snapshot(String payer) {
-        int[] hourlyCounts = new int[24];
+        int[] hourlyQuotes = new int[24];
         int[] hourlyPayments = new int[24];
         if (payer == null || payer.isEmpty()) {
-            return new AnalyticsSnapshot(0, 0, 0, 0, 0, 0, 0L, hourlyCounts, hourlyPayments,
-                Collections.emptyList(), Collections.emptyList(), Collections.emptyList());
+            return new AnalyticsSnapshot(0, 0, 0, 0, hourlyQuotes, hourlyPayments,
+                Collections.emptyList(), Collections.emptyList());
         }
         long now = System.currentTimeMillis();
         long since24h = now - 86_400_000L;
         SQLiteDatabase db = getReadableDatabase();
 
-        int totalPayments = 0, payments24h = 0, totalQuotes = 0, quotes24h = 0, totalRequests24h = 0, successRequests24h = 0;
-        long hotLatSum = 0L, allLatSum = 0L;
-        int hotLatCount = 0, allLatCount = 0;
+        int totalPayments = 0, payments24h = 0, totalQuotes = 0, quotes24h = 0;
 
         try (Cursor c = db.rawQuery("SELECT COUNT(*) FROM receipts WHERE payer=? AND (status='finalized' OR (settled=1 AND status='pending'))", new String[]{payer})) {
             if (c.moveToFirst()) totalPayments = c.getInt(0);
@@ -194,37 +191,13 @@ final class Earnings extends SQLiteOpenHelper {
         try (Cursor c = db.rawQuery("SELECT count FROM quote_totals WHERE payer=?", new String[]{payer})) {
             if (c.moveToFirst()) totalQuotes = c.getInt(0);
         }
-        try (Cursor c = db.rawQuery("SELECT ts,method,ok,latency_ms FROM events WHERE payer=? AND ts>=?", new String[]{payer, Long.toString(since24h)})) {
+        try (Cursor c = db.rawQuery("SELECT ts FROM events WHERE payer=? AND method='estimateTransactionFee' AND ok=1 AND ts>? AND ts<=?", new String[]{payer, Long.toString(since24h), Long.toString(now)})) {
             while (c.moveToNext()) {
-                long ts = c.getLong(0);
-                String method = c.getString(1);
-                boolean ok = c.getInt(2) != 0;
-                long lat = c.getLong(3);
-                totalRequests24h++;
-                if (ok) successRequests24h++;
-                boolean isQuote = ok && "estimateTransactionFee".equals(method);
-                boolean isSign = "signTransaction".equals(method) || "signAndSendTransaction".equals(method);
-                if (isQuote) quotes24h++;
-                if (lat >= 0) {
-                    allLatSum += lat;
-                    allLatCount++;
-                    if (isQuote || isSign) {
-                        hotLatSum += lat;
-                        hotLatCount++;
-                    }
-                }
-                long ageMs = now - ts;
-                if (ageMs >= 0 && ageMs < 86_400_000L) {
-                    int bucket = 23 - (int) (ageMs / 3_600_000L);
-                    if (bucket >= 0 && bucket < 24) {
-                        hourlyCounts[bucket]++;
-
-                    }
-                }
+                quotes24h++;
+                int bucket = 23 - (int)((now - c.getLong(0)) / 3_600_000L);
+                hourlyQuotes[bucket]++;
             }
         }
-        long avgLatencyMs = hotLatCount > 0 ? (hotLatSum / hotLatCount) : (allLatCount > 0 ? (allLatSum / allLatCount) : 0L);
-
         try (Cursor c = db.rawQuery("SELECT created_at FROM receipts WHERE payer=? AND status='finalized' AND created_at>=?",new String[]{payer,Long.toString(since24h)})) {
             while (c.moveToNext()) {
                 long age = now-c.getLong(0);
@@ -246,16 +219,13 @@ final class Earnings extends SQLiteOpenHelper {
             }
         }
 
-        List<EventRow> events = recentEvents(db,payer,"");
-        List<EventRow> quotes = recentEvents(db,payer," AND method='estimateTransactionFee' AND ok=1");
         return new AnalyticsSnapshot(totalPayments, payments24h, totalQuotes, quotes24h,
-            totalRequests24h, successRequests24h, avgLatencyMs, hourlyCounts, hourlyPayments,
-            payments, events, quotes);
+            hourlyQuotes, hourlyPayments, payments, recentQuotes(db, payer));
     }
 
-    private List<EventRow> recentEvents(SQLiteDatabase db, String payer, String filter) {
+    private List<EventRow> recentQuotes(SQLiteDatabase db, String payer) {
         List<EventRow> events = new ArrayList<>();
-        try (Cursor c = db.rawQuery("SELECT id,ts,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code,purpose FROM events WHERE payer=?" + filter + " ORDER BY id DESC LIMIT " + HISTORY_LIMIT, new String[]{payer})) {
+        try (Cursor c = db.rawQuery("SELECT id,ts,method,ok,latency_ms,signature,fee_neiro,fee_lamports,error_code,purpose FROM events WHERE payer=? AND method='estimateTransactionFee' AND ok=1 ORDER BY id DESC LIMIT " + HISTORY_LIMIT, new String[]{payer})) {
             while (c.moveToNext()) {
                 long id = c.getLong(0);
                 long ts = c.getLong(1);

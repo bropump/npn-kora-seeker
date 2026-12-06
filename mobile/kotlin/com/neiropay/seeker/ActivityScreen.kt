@@ -55,7 +55,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
-private enum class ActivityKind { Payment, Quote, Call }
+private enum class ActivityKind { Payment, Quote }
 
 private data class ActivityEntry(
     val key: String,
@@ -69,7 +69,6 @@ private fun activityEntries(snapshot: Earnings.AnalyticsSnapshot, filterIndex: I
     return when (filterIndex) {
         1 -> payments()
         2 -> quotes()
-        3 -> snapshot.events.map { ActivityEntry("c-${it.id}", ActivityKind.Call, it) }
         else -> (payments() + quotes()).sortedWith(
             compareByDescending<ActivityEntry> { it.row.timestampMs }.thenByDescending { it.row.id }
         )
@@ -87,15 +86,8 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
     val payments24h = snap?.payments24h ?: 0
     val totalQuotes = snap?.totalQuotes ?: 0
     val quotes24h = snap?.quotes24h ?: 0
-    val totalRequests24h = snap?.totalRequests24h ?: 0
-    val successRequests24h = snap?.successRequests24h ?: 0
-    val avgLatencyMs = snap?.avgLatencyMs ?: 0L
-    val hourlyCounts = snap?.hourlyCounts ?: IntArray(24)
+    val hourlyQuotes = snap?.hourlyQuotes ?: IntArray(24)
     val hourlyPayments = snap?.hourlyPayments ?: IntArray(24)
-
-    val successPct = if (totalRequests24h > 0) {
-        ((successRequests24h * 100L) / totalRequests24h).coerceIn(0L, 100L).toInt()
-    } else -1
 
     val entries = remember(snap, filterIndex) {
         if (snap == null) emptyList() else activityEntries(snap, filterIndex)
@@ -173,34 +165,6 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
             }
         }
 
-        item(key = "kpi-row-2") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(IntrinsicSize.Min),
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                ActivityKpiTile(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    label = "Avg speed",
-                    value = if (avgLatencyMs > 0L) "$avgLatencyMs ms" else "—",
-                    subLabel = "Last 24h"
-                )
-                ActivityKpiTile(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight(),
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                    label = "Success",
-                    value = if (successPct >= 0) "$successPct%" else "—",
-                    subLabel = "$totalRequests24h calls"
-                )
-            }
-        }
-
         // 2. 24-Hour Activity Chart Card
         item(key = "chart") {
             Surface(
@@ -233,7 +197,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                                 contentColor = MaterialTheme.colorScheme.primary
                             ) {
                                 Text(
-                                    text = "Calls",
+                                    text = "Quotes",
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
@@ -253,9 +217,9 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                     }
 
                     HourlyBarChart(
-                        hourlyCounts = hourlyCounts,
+                        hourlyQuotes = hourlyQuotes,
                         hourlyPayments = hourlyPayments,
-                        requestBarColor = MaterialTheme.colorScheme.primary.copy(alpha = if (npn.isDark) 0.36f else 0.28f),
+                        quoteBarColor = MaterialTheme.colorScheme.primary.copy(alpha = if (npn.isDark) 0.36f else 0.28f),
                         paymentBarColor = if (npn.isDark) npn.heroAccent else MaterialTheme.colorScheme.primary,
                         emptyStubColor = MaterialTheme.colorScheme.surfaceContainerHighest,
                         gridLineColor = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)
@@ -287,7 +251,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
 
         // 3. Filter Segmented Row
         item(key = "filters") {
-            val filters = listOf("Recent", "Payments", "Quotes", "Calls")
+            val filters = listOf("Recent", "Payments", "Quotes")
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 filters.forEachIndexed { index, label ->
                     SegmentedButton(
@@ -318,7 +282,6 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                             text = when (filterIndex) {
                                 1 -> "No payments yet"
                                 2 -> "No quotes yet"
-                                3 -> "No calls yet"
                                 else -> "No quotes or payments yet"
                             },
                             style = MaterialTheme.typography.bodyLarge,
@@ -406,18 +369,18 @@ private fun ActivityKpiTile(
 
 @Composable
 private fun HourlyBarChart(
-    hourlyCounts: IntArray,
+    hourlyQuotes: IntArray,
     hourlyPayments: IntArray,
-    requestBarColor: Color,
+    quoteBarColor: Color,
     paymentBarColor: Color,
     emptyStubColor: Color,
     gridLineColor: Color
 ) {
     val buckets = 24
-    val maxVal = remember(hourlyCounts, hourlyPayments) {
+    val maxVal = remember(hourlyQuotes, hourlyPayments) {
         var m = 1
         for (i in 0 until buckets) {
-            val c = if (i < hourlyCounts.size) hourlyCounts[i] else 0
+            val c = if (i < hourlyQuotes.size) hourlyQuotes[i] else 0
             val p = if (i < hourlyPayments.size) hourlyPayments[i] else 0
             if (c > m) m = c
             if (p > m) m = p
@@ -455,10 +418,10 @@ private fun HourlyBarChart(
 
         for (i in 0 until buckets) {
             val x = i * (barW + gap)
-            val total = if (i < hourlyCounts.size) hourlyCounts[i].coerceAtLeast(0) else 0
+            val quotes = if (i < hourlyQuotes.size) hourlyQuotes[i].coerceAtLeast(0) else 0
             val paid = if (i < hourlyPayments.size) hourlyPayments[i].coerceAtLeast(0) else 0
 
-            if (total == 0 && paid == 0) {
+            if (quotes == 0 && paid == 0) {
                 drawRoundRect(
                     color = emptyStubColor,
                     topLeft = Offset(x, h - minStub),
@@ -466,20 +429,22 @@ private fun HourlyBarChart(
                     cornerRadius = radius
                 )
             } else {
-                val reqCount = maxOf(total, paid)
-                val reqH = ((reqCount.toFloat() / maxVal) * usableH).coerceAtLeast(6.dp.toPx())
-                drawRoundRect(
-                    color = requestBarColor,
-                    topLeft = Offset(x, h - reqH),
-                    size = Size(barW, reqH),
-                    cornerRadius = radius
-                )
+                val seriesWidth = (barW - 1.dp.toPx()) / 2
+                if (quotes > 0) {
+                    val quoteH = ((quotes.toFloat() / maxVal) * usableH).coerceAtLeast(minStub)
+                    drawRoundRect(
+                        color = quoteBarColor,
+                        topLeft = Offset(x, h - quoteH),
+                        size = Size(seriesWidth, quoteH),
+                        cornerRadius = radius
+                    )
+                }
                 if (paid > 0) {
-                    val payH = ((paid.toFloat() / maxVal) * usableH).coerceAtLeast(6.dp.toPx())
+                    val payH = ((paid.toFloat() / maxVal) * usableH).coerceAtLeast(minStub)
                     drawRoundRect(
                         color = paymentBarColor,
-                        topLeft = Offset(x, h - payH),
-                        size = Size(barW, payH),
+                        topLeft = Offset(x + barW - seriesWidth, h - payH),
+                        size = Size(seriesWidth, payH),
                         cornerRadius = radius
                     )
                 }
@@ -550,23 +515,6 @@ private fun ActivityRowCard(
                         )
                     }
                 }
-                ActivityKind.Call -> {
-                    val isSign = row.method == "signTransaction" || row.method == "signAndSendTransaction"
-                    Box(
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(RoundedCornerShape(13.dp))
-                            .background(if (isSign) npn.withdrawWellBg else MaterialTheme.colorScheme.surfaceContainerHigh),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            painter = painterResource(if (isSign) R.drawable.ms_receipt_long else R.drawable.ms_dns),
-                            contentDescription = null,
-                            tint = if (isSign) npn.withdrawWellFg else MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
             }
 
             // Center title + metadata
@@ -577,7 +525,6 @@ private fun ActivityRowCard(
                 val title = when (entry.kind) {
                     ActivityKind.Payment -> row.purpose.ifBlank { "Payment · details unavailable" }
                     ActivityKind.Quote -> row.purpose.ifBlank { "Transaction quote" }
-                    ActivityKind.Call -> friendlyMethod(row.method)
                 }
 
                 Text(
@@ -603,14 +550,6 @@ private fun ActivityRowCard(
                         if (row.feeNeiro.isNotBlank()) append("Quoted fee ${row.feeNeiro} NEIRO")
                         else if (row.ok) append("Quoted fee ${TransferQuote.units(row.feeLamports, 9)} SOL")
                         else if (!row.ok && row.errorCode != 0) append("Err ${row.errorCode}")
-                        if (timeStr.isNotEmpty()) {
-                            if (isNotEmpty()) append(" · ")
-                            append(timeStr)
-                        }
-                    }
-                    ActivityKind.Call -> buildString {
-                        if (row.feeNeiro.isNotBlank()) append("${row.feeNeiro} NEIRO")
-                        else if (hasSig) append(shortSig(row.signature))
                         if (timeStr.isNotEmpty()) {
                             if (isNotEmpty()) append(" · ")
                             append(timeStr)
@@ -650,31 +589,6 @@ private fun ActivityRowCard(
                             Text(
                                 text = "${row.latencyMs} ms",
                                 style = MaterialTheme.typography.labelSmall.tabular(),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                    if (!row.ok) {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.errorContainer,
-                            contentColor = MaterialTheme.colorScheme.onErrorContainer
-                        ) {
-                            Text(
-                                text = if (row.errorCode != 0) "Err ${row.errorCode}" else "Err",
-                                style = MaterialTheme.typography.labelSmall.tabular(),
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
-                        }
-                    } else if (entry.kind == ActivityKind.Call) {
-                        Surface(
-                            shape = CircleShape,
-                            color = npn.successContainer,
-                            contentColor = npn.onSuccessContainer
-                        ) {
-                            Text(
-                                text = "OK",
-                                style = MaterialTheme.typography.labelSmall,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -723,22 +637,6 @@ private fun PaymentStatusPill(status: String) {
             modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
         )
     }
-}
-
-private fun friendlyMethod(method: String): String = when (method) {
-    "estimateTransactionFee" -> "Fee quote"
-    "signTransaction" -> "Co-sign"
-    "signAndSendTransaction" -> "Sign & send"
-    "getBlockhash" -> "Blockhash"
-    "configurationProbe" -> "Configuration test"
-    "legacyEstimate", "unclassifiedEstimate" -> "Unclassified estimate"
-    "failedEstimate" -> "Failed estimate"
-    "getConfig" -> "Configuration lookup"
-    "getPayerSigner" -> "Payer signer"
-    "getSupportedTokens" -> "Supported tokens"
-    "getVersion" -> "Version"
-    "liveness" -> "Health check"
-    else -> method.ifBlank { "RPC call" }
 }
 
 private fun shortSig(sig: String): String =
