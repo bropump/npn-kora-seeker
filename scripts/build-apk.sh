@@ -38,6 +38,7 @@ Quickstart (Community / Self-Signed Build):
   scripts/build-apk.sh --keystore ~/npn-community.p12 --community --skip-native
 
 Options:
+  --prepare-kora            Fetch the pinned upstream and apply the Android patch, then exit.
   --init-keystore <path>    Generate a new PKCS12 RSA-3072 keystore (chmod 600) and
                             print its SHA-256 certificate digest. Exits after creation
                             unless build options are also passed.
@@ -455,6 +456,11 @@ ensure_kora_checkout() {
   git -C "$REPO_ROOT/kora" checkout --detach FETCH_HEAD
   git -C "$REPO_ROOT/kora" apply "$REPO_ROOT/android-kora.patch"
 }
+
+if [[ $# -eq 1 && "$1" == "--prepare-kora" ]]; then
+  ensure_kora_checkout
+  exit 0
+fi
 
 # Parse CLI flags
 INIT_KEYSTORE=""

@@ -1,0 +1,123 @@
+name: Sign Android APK
+
+on: workflow_dispatch
+
+permissions:
+  contents: read
+
+env:
+  NPN_OFFICIAL_SIGNER_SHA256: 09452c87bb018f3d7cbc6bd830f25845e9ca1e30b48d0832e3fe9fdba39e4b35
+
+jobs:
+  build:
+    if: github.repository == 'bropump/npn-kora-seeker' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    outputs:
+      apk_sha256: ${{ steps.digest.outputs.sha256 }}
+      artifact_id: ${{ steps.upload.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+
+      - name: Prepare ARM64 Kora
+        env:
+          BASELINE: 8c2c8e9db4c67fe1fe89b3df03163d9956299a80
+        run: |
+          set -euo pipefail
+          destination=mobile/build/native-libs/arm64-v8a/libneiro_seeker.so
+          mkdir -p "$(dirname "$destination")"
+          # The published native library can be reused for Android UI-only changes.
+          previous_kora=$(git show "$BASELINE:scripts/build-apk.sh" | sed -n '/^KORA_COMMIT=/p')
+          current_kora=$(sed -n '/^KORA_COMMIT=/p' scripts/build-apk.sh)
+          if git diff --quiet "$BASELINE" HEAD -- mobile/native mobile/build-native.sh android-kora.patch &&
+             [[ -n "$current_kora" && "$previous_kora" == "$current_kora" ]]; then
+            curl -fsSL --retry 3 https://github.com/bropump/npn-kora-seeker/releases/download/v0.22.2/NPN-Kora-Seeker.apk -o "$RUNNER_TEMP/baseline.apk"
+            unzip -p "$RUNNER_TEMP/baseline.apk" lib/arm64-v8a/libneiro_seeker.so > "$destination"
+            echo "7cfb8ed58eb6b90c3d346e5e4b983936c5012d9b76fb0c08a3bb6075e624d8db  $destination" | sha256sum --check
+          else
+            sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+            "$sdkmanager" 'ndk;28.2.13676358'
+            export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
+            rustup target add aarch64-linux-android --toolchain stable
+            scripts/build-apk.sh --prepare-kora
+            mobile/build-native.sh
+            cp mobile/native/target/aarch64-linux-android/release/libneiro_seeker.so "$destination"
+          fi
+
+      - name: Assemble unsigned APK
+        run: |
+          set -euo pipefail
+          export JAVA_HOME="$JAVA_HOME_17_X64"
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-37.0' 'build-tools;36.0.0'
+          curl -fsSL --retry 3 https://services.gradle.org/distributions/gradle-9.3.1-bin.zip -o "$RUNNER_TEMP/gradle.zip"
+          echo "b266d5ff6b90eada6dc3b20cb090e3731302e553a27c5d3e4df1f0d76beaff06  $RUNNER_TEMP/gradle.zip" | sha256sum --check
+          unzip -q "$RUNNER_TEMP/gradle.zip" -d "$RUNNER_TEMP/gradle"
+          "$RUNNER_TEMP/gradle/gradle-9.3.1/bin/gradle" -p mobile --no-daemon assembleRelease
+          apks=(mobile/build/outputs/apk/release/*-unsigned.apk)
+          test "${#apks[@]}" -eq 1
+          cp "${apks[0]}" unsigned.apk
+
+      - name: Record APK for review
+        id: digest
+        run: |
+          digest=$(sha256sum unsigned.apk | cut -d' ' -f1)
+          echo "sha256=$digest" >> "$GITHUB_OUTPUT"
+          echo "Unsigned APK for commit \`$GITHUB_SHA\` · SHA-256 \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload unsigned APK
+        id: upload
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: unsigned-apk-${{ github.run_attempt }}
+          path: unsigned.apk
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: android-release
+    steps:
+      - name: Download the APK from this build
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+
+      - name: Verify the approved input
+        env:
+          EXPECTED: ${{ needs.build.outputs.apk_sha256 }}
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'build-tools;36.0.0'
+          echo "$EXPECTED  unsigned.apk" | sha256sum --check
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging unsigned.apk > "$RUNNER_TEMP/badging.txt"
+          grep -E "^package: name='com\.neiropay\.seeker' " "$RUNNER_TEMP/badging.txt"
+
+      - name: Sign and verify official certificate
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          APK_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          umask 077
+          keyfile=$(mktemp "$RUNNER_TEMP/release-key.XXXXXXXX")
+          trap 'rm -- "$keyfile"' EXIT
+          printf '%s' "$KEYSTORE_B64" | base64 --decode > "$keyfile"
+          unset KEYSTORE_B64
+          signer="$ANDROID_HOME/build-tools/36.0.0/apksigner"
+          "$signer" sign --ks "$keyfile" --ks-pass env:APK_PASS --ks-key-alias neiro-device-test --out NPN-Kora-Seeker.apk unsigned.apk
+          unset APK_PASS
+          "$signer" verify --verbose --print-certs NPN-Kora-Seeker.apk > "$RUNNER_TEMP/certificate.txt"
+          grep -Fx "Signer #1 certificate SHA-256 digest: $NPN_OFFICIAL_SIGNER_SHA256" "$RUNNER_TEMP/certificate.txt"
+          sha256sum NPN-Kora-Seeker.apk >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload signed APK
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: NPN-Kora-Seeker-${{ github.run_id }}-${{ github.run_attempt }}
+          path: NPN-Kora-Seeker.apk
+          if-no-files-found: error
+          retention-days: 30

@@ -70,6 +70,12 @@ Useful options:
 - `--official-signer <64-char-sha256>` — maintainer flag to pin `BuildConfig.OFFICIAL_SIGNER_SHA256` on official release builds.
 - Run `scripts/build-apk.sh --help` for the complete reference.
 
+### Official GitHub signing
+
+On GitHub, open **Actions → Sign Android APK → Run workflow** and select `main`. The build job assembles the unsigned APK. Open the run, review the commit and unsigned APK checksum, then choose **Review deployments → android-release → Approve and deploy**. Download the **NPN-Kora-Seeker** artifact from the completed run and unzip it to get the signed APK. Publishing that APK to a GitHub Release is a separate step.
+
+Only the approval-gated signing job uses the environment secrets. It checks the signed APK against the existing official certificate. For Android-only updates the build can reuse the hash-verified ARM64 library from v0.22.2. Native source, upstream revision or patch changes trigger a native build.
+
 ### Maintainer / Manual Gradle & `mobile/package.sh` Flow
 
 You can also use `mobile/build-native.sh` and `mobile/package.sh` directly (supporting Gradle `-P` passthrough flags), or configure an ignored local `signing.properties` file (`storeFile`, `storePassword`, `keyAlias`, `keyPassword`) for direct `gradle assembleRelease`:
