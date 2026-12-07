@@ -41,6 +41,77 @@ index b54a18c..6bd2624 100644
          fee_payer: &Pubkey,
          rpc_client: &RpcClient,
          config: &Config,
+diff --git a/crates/lib/src/fee/fee.rs b/crates/lib/src/fee/fee.rs
+index 8a50bc1..896ffba 100644
+--- a/crates/lib/src/fee/fee.rs
++++ b/crates/lib/src/fee/fee.rs
+@@ -167,10 +167,14 @@ impl FeeConfigUtil {
+         config: &Config,
+         bundle_instructions: Option<&[Instruction]>,
+         appends_lighthouse_assertion: bool,
++        prefetched_base_fee: Option<u64>,
+     ) -> Result<TotalFeeCalculation, KoraError> {
+-        // Get base transaction fee using resolved transaction to handle lookup tables
+-        let base_fee = TransactionFeeUtil::get_estimate_fee_resolved(rpc_client, transaction)
+-            .await?
++        // Get base transaction fee (or use concurrently prefetched base fee)
++        let raw_base_fee = match prefetched_base_fee {
++            Some(fee) => fee,
++            None => TransactionFeeUtil::get_estimate_fee_resolved(rpc_client, transaction).await?,
++        };
++        let base_fee = raw_base_fee
+             .checked_add(TransactionFeeUtil::get_lighthouse_assertion_fee(
+                 transaction,
+                 fee_payer,
+@@ -228,6 +232,32 @@ impl FeeConfigUtil {
+         transfer_hook_validation_flow: TransferHookValidationFlow,
+         bundle_instructions: Option<&[Instruction]>,
+         appends_lighthouse_assertion: bool,
++    ) -> Result<TotalFeeCalculation, KoraError> {
++        Self::estimate_kora_fee_with_base_fee(
++            transaction,
++            fee_payer,
++            is_payment_required,
++            rpc_client,
++            config,
++            transfer_hook_validation_flow,
++            bundle_instructions,
++            appends_lighthouse_assertion,
++            None,
++        )
++        .await
++    }
++
++    #[allow(clippy::too_many_arguments)]
++    pub async fn estimate_kora_fee_with_base_fee(
++        transaction: &mut VersionedTransactionResolved,
++        fee_payer: &Pubkey,
++        is_payment_required: bool,
++        rpc_client: &RpcClient,
++        config: &Config,
++        transfer_hook_validation_flow: TransferHookValidationFlow,
++        bundle_instructions: Option<&[Instruction]>,
++        appends_lighthouse_assertion: bool,
++        prefetched_base_fee: Option<u64>,
+     ) -> Result<TotalFeeCalculation, KoraError> {
+         // Always validate Token2022 transfer-hook mutability before pricing logic so
+         // both free and paid modes enforce the same transfer-hook security guard.
+@@ -264,6 +294,7 @@ impl FeeConfigUtil {
+                         config,
+                         bundle_instructions,
+                         appends_lighthouse_assertion,
++                        prefetched_base_fee,
+                     )
+                     .await?;
+ 
+@@ -284,6 +315,7 @@ impl FeeConfigUtil {
+                     config,
+                     bundle_instructions,
+                     appends_lighthouse_assertion,
++                    prefetched_base_fee,
+                 )
+                 .await?;
+ 
 diff --git a/crates/lib/src/oracle/jupiter.rs b/crates/lib/src/oracle/jupiter.rs
 index 2000c60..e1dee23 100644
 --- a/crates/lib/src/oracle/jupiter.rs
@@ -149,13 +220,80 @@ index 6dd1a9f..1b3211a 100644
  use std::sync::Arc;
  
 diff --git a/crates/lib/src/rpc_server/method/estimate_transaction_fee.rs b/crates/lib/src/rpc_server/method/estimate_transaction_fee.rs
-index b7e33cd..b71d5fb 100644
+index b7e33cd..a3dfeff 100644
 --- a/crates/lib/src/rpc_server/method/estimate_transaction_fee.rs
 +++ b/crates/lib/src/rpc_server/method/estimate_transaction_fee.rs
-@@ -1,3 +1,4 @@
+@@ -1,9 +1,13 @@
 +#[cfg(test)]
  use solana_keychain::SolanaSigner;
  use std::sync::Arc;
+ 
+ use crate::{
+     error::KoraError,
+-    fee::fee::FeeConfigUtil,
++    fee::{
++        fee::{FeeConfigUtil, TransactionFeeUtil},
++        price::PriceModel,
++    },
+     rpc_server::middleware_utils::default_sig_verify,
+     state::select_request_signer_with_signer_key,
+     token::token::TransferHookValidationFlow,
+@@ -66,16 +70,39 @@ pub async fn estimate_transaction_fee(
+     let fee_payer = signer.pubkey();
+ 
+     let sig_verify = request.sig_verify || config.kora.force_sig_verify;
+-    let mut resolved_transaction = VersionedTransactionResolved::from_transaction(
+-        &transaction,
+-        config,
+-        rpc_client,
+-        sig_verify,
+-        None,
+-    )
+-    .await?;
++    let needs_base_fee = matches!(
++        config.validation.price.model,
++        PriceModel::Margin { .. } | PriceModel::Fixed { strict: true, .. }
++    );
++    // Run `simulateTransaction` (inner instructions) and `getFeeForMessage` concurrently!
++    let (resolved_res, prefetched_base_fee) = if needs_base_fee {
++        let (r, f) = tokio::join!(
++            VersionedTransactionResolved::from_transaction(
++                &transaction,
++                config,
++                rpc_client,
++                sig_verify,
++                None,
++            ),
++            TransactionFeeUtil::get_estimate_fee(rpc_client, &transaction.message),
++        );
++        (r, Some(f?))
++    } else {
++        (
++            VersionedTransactionResolved::from_transaction(
++                &transaction,
++                config,
++                rpc_client,
++                sig_verify,
++                None,
++            )
++            .await,
++            None,
++        )
++    };
++    let mut resolved_transaction = resolved_res?;
+ 
+-    let fee_calculation = FeeConfigUtil::estimate_kora_fee(
++    let fee_calculation = FeeConfigUtil::estimate_kora_fee_with_base_fee(
+         &mut resolved_transaction,
+         &fee_payer,
+         validation_config.is_payment_required(),
+@@ -84,6 +111,7 @@ pub async fn estimate_transaction_fee(
+         TransferHookValidationFlow::ImmediateSignAndSend,
+         None,
+         config.kora.lighthouse.enabled,
++        prefetched_base_fee,
+     )
+     .await?;
  
 diff --git a/crates/lib/src/rpc_server/method/get_payer_signer.rs b/crates/lib/src/rpc_server/method/get_payer_signer.rs
 index 810b419..70bdef6 100644
@@ -170,10 +308,16 @@ index 810b419..70bdef6 100644
  
  #[derive(Debug, Clone, Serialize, Deserialize)]
 diff --git a/crates/lib/src/rpc_server/method/sign_and_send_transaction.rs b/crates/lib/src/rpc_server/method/sign_and_send_transaction.rs
-index 16abd57..dfa678e 100644
+index 16abd57..0f3986c 100644
 --- a/crates/lib/src/rpc_server/method/sign_and_send_transaction.rs
 +++ b/crates/lib/src/rpc_server/method/sign_and_send_transaction.rs
-@@ -7,6 +7,7 @@ use crate::{
+@@ -1,4 +1,5 @@
+ use crate::{
++    fee::fee::TransactionFeeUtil,
+     rpc_server::middleware_utils::default_sig_verify,
+     transaction::{
+         RespondAfter, TransactionUtil, VersionedTransactionOps, VersionedTransactionResolved,
+@@ -7,6 +8,7 @@ use crate::{
  };
  use serde::{Deserialize, Serialize};
  use solana_client::nonblocking::rpc_client::RpcClient;
@@ -181,6 +325,33 @@ index 16abd57..dfa678e 100644
  use solana_keychain::SolanaSigner;
  use std::sync::Arc;
  
+@@ -58,14 +60,18 @@ pub async fn sign_and_send_transaction(
+     let signer = select_request_signer_with_signer_key(request.signer_key.as_deref())?;
+ 
+     let sig_verify = request.sig_verify || config.kora.force_sig_verify;
+-    let mut resolved_transaction = VersionedTransactionResolved::from_transaction(
+-        &transaction,
+-        config,
+-        rpc_client,
+-        sig_verify,
+-        None,
+-    )
+-    .await?;
++    let (resolved_res, fee_res) = tokio::join!(
++        VersionedTransactionResolved::from_transaction(
++            &transaction,
++            config,
++            rpc_client,
++            sig_verify,
++            None,
++        ),
++        TransactionFeeUtil::get_estimate_fee(rpc_client, &transaction.message),
++    );
++    let mut resolved_transaction = resolved_res?;
++    resolved_transaction.prefetched_base_fee = fee_res.ok();
+ 
+     let (signature, signed_transaction) = resolved_transaction
+         .sign_and_send_transaction(
 diff --git a/crates/lib/src/rpc_server/method/sign_bundle.rs b/crates/lib/src/rpc_server/method/sign_bundle.rs
 index 476746e..6a452b6 100644
 --- a/crates/lib/src/rpc_server/method/sign_bundle.rs
@@ -194,10 +365,15 @@ index 476746e..6a452b6 100644
  use solana_sdk::pubkey::Pubkey;
  use std::sync::Arc;
 diff --git a/crates/lib/src/rpc_server/method/sign_transaction.rs b/crates/lib/src/rpc_server/method/sign_transaction.rs
-index f36ce27..6514456 100644
+index f36ce27..a073580 100644
 --- a/crates/lib/src/rpc_server/method/sign_transaction.rs
 +++ b/crates/lib/src/rpc_server/method/sign_transaction.rs
-@@ -5,6 +5,7 @@ use crate::{
+@@ -1,10 +1,12 @@
+ use crate::{
++    fee::fee::TransactionFeeUtil,
+     rpc_server::middleware_utils::default_sig_verify,
+     transaction::{TransactionUtil, VersionedTransactionOps, VersionedTransactionResolved},
+     KoraError,
  };
  use serde::{Deserialize, Serialize};
  use solana_client::nonblocking::rpc_client::RpcClient;
@@ -205,6 +381,33 @@ index f36ce27..6514456 100644
  use solana_keychain::SolanaSigner;
  use std::sync::Arc;
  
+@@ -61,14 +63,18 @@ pub async fn sign_transaction(
+     let signer = select_request_signer_with_signer_key(request.signer_key.as_deref())?;
+ 
+     let sig_verify = request.sig_verify || config.kora.force_sig_verify;
+-    let mut resolved_transaction = VersionedTransactionResolved::from_transaction(
+-        &transaction,
+-        config,
+-        rpc_client,
+-        sig_verify,
+-        None,
+-    )
+-    .await?;
++    let (resolved_res, fee_res) = tokio::join!(
++        VersionedTransactionResolved::from_transaction(
++            &transaction,
++            config,
++            rpc_client,
++            sig_verify,
++            None,
++        ),
++        TransactionFeeUtil::get_estimate_fee(rpc_client, &transaction.message),
++    );
++    let mut resolved_transaction = resolved_res?;
++    resolved_transaction.prefetched_base_fee = fee_res.ok();
+ 
+     let (signed_transaction, _, lighthouse_assertion_added) = resolved_transaction
+         .sign_transaction(config, &signer, rpc_client, false, request.user_id.as_deref())
 diff --git a/crates/lib/src/rpc_server/server.rs b/crates/lib/src/rpc_server/server.rs
 index 101a05c..d7540d0 100644
 --- a/crates/lib/src/rpc_server/server.rs
@@ -407,6 +610,110 @@ index 13c01c9..2942b1d 100644
      get_request_signer_with_signer_key(Some(&signer_pubkey.to_string()))
  }
  
+diff --git a/crates/lib/src/token/token/payment.rs b/crates/lib/src/token/token/payment.rs
+index 060db46..be43e8d 100644
+--- a/crates/lib/src/token/token/payment.rs
++++ b/crates/lib/src/token/token/payment.rs
+@@ -252,11 +252,59 @@ impl TokenUtil {
+             .unwrap_or_else(|| transaction_resolved.all_instructions().to_vec());
+         let mut transfers = Vec::new();
+ 
+-        for instruction in transaction_resolved
++        let spl_transfers: Vec<ParsedSPLInstructionData> = transaction_resolved
+             .get_or_parse_spl_instructions()?
+             .get(&ParsedSPLInstructionType::SplTokenTransfer)
+-            .unwrap_or(&vec![])
+-        {
++            .cloned()
++            .unwrap_or_default();
++
++        // Deduplicate & resolve all unique token accounts across all transfers concurrently
++        // (turns 2-4 serial getAccountInfo RPC round-trips into 1 parallel burst).
++        let mut unique_accounts: Vec<(Pubkey, bool)> = Vec::new();
++        for instruction in &spl_transfers {
++            if let ParsedSPLInstructionData::SplTokenTransfer {
++                source_address,
++                destination_address,
++                is_2022,
++                ..
++            } = instruction
++            {
++                if !unique_accounts.iter().any(|(k, t)| k == source_address && t == is_2022) {
++                    unique_accounts.push((*source_address, *is_2022));
++                }
++                if !unique_accounts.iter().any(|(k, t)| k == destination_address && t == is_2022) {
++                    unique_accounts.push((*destination_address, *is_2022));
++                }
++            }
++        }
++        let resolved_pairs = futures::future::try_join_all(unique_accounts.iter().map(
++            |(addr, is_2022)| {
++                let all_ixs = &all_instructions;
++                async move {
++                    let token_program: Box<dyn TokenInterface> = if *is_2022 {
++                        Box::new(Token2022Program::new())
++                    } else {
++                        Box::new(TokenProgram::new())
++                    };
++                    let info = Self::resolve_token_account_owner_and_mint(
++                        config,
++                        rpc_client,
++                        token_program.as_ref(),
++                        addr,
++                        all_ixs,
++                    )
++                    .await?;
++                    Ok::<_, KoraError>(((*addr, *is_2022), info))
++                }
++            },
++        ))
++        .await?;
++        let account_map: std::collections::HashMap<
++            (Pubkey, bool),
++            Option<(Pubkey, Pubkey, bool, Option<Pubkey>)>,
++        > = resolved_pairs.into_iter().collect();
++
++        for instruction in &spl_transfers {
+             if let ParsedSPLInstructionData::SplTokenTransfer {
+                 source_address,
+                 destination_address,
+@@ -267,28 +315,14 @@ impl TokenUtil {
+                 multisig_signers,
+             } = instruction
+             {
+-                let token_program: Box<dyn TokenInterface> = if *is_2022 {
+-                    Box::new(Token2022Program::new())
+-                } else {
+-                    Box::new(TokenProgram::new())
+-                };
+-
+-                let source_account_info = Self::resolve_token_account_owner_and_mint(
+-                    config,
+-                    rpc_client,
+-                    token_program.as_ref(),
+-                    source_address,
+-                    &all_instructions,
+-                )
+-                .await?;
+-                let destination_account_info = Self::resolve_token_account_owner_and_mint(
+-                    config,
+-                    rpc_client,
+-                    token_program.as_ref(),
+-                    destination_address,
+-                    &all_instructions,
+-                )
+-                .await?;
++                let source_account_info = account_map
++                    .get(&(*source_address, *is_2022))
++                    .copied()
++                    .flatten();
++                let destination_account_info = account_map
++                    .get(&(*destination_address, *is_2022))
++                    .copied()
++                    .flatten();
+ 
+                 let is_inflow = match &destination_account_info {
+                     Some((account_owner, destination_mint, _, close_authority))
 diff --git a/crates/lib/src/transaction/retry_util.rs b/crates/lib/src/transaction/retry_util.rs
 index 5d723b7..d4d4971 100644
 --- a/crates/lib/src/transaction/retry_util.rs
@@ -420,7 +727,7 @@ index 5d723b7..d4d4971 100644
  use solana_sdk::{pubkey::Pubkey, signature::Signature, transaction::VersionedTransaction};
  use std::{future::Future, time::Duration};
 diff --git a/crates/lib/src/transaction/versioned_transaction.rs b/crates/lib/src/transaction/versioned_transaction.rs
-index fa99e1c..230b237 100644
+index fa99e1c..717b106 100644
 --- a/crates/lib/src/transaction/versioned_transaction.rs
 +++ b/crates/lib/src/transaction/versioned_transaction.rs
 @@ -5,7 +5,7 @@ use solana_client::{
@@ -432,7 +739,69 @@ index fa99e1c..230b237 100644
  use solana_message::{
      compiled_instruction::CompiledInstruction, v0::MessageAddressTableLookup, VersionedMessage,
  };
-@@ -168,7 +168,7 @@ pub trait VersionedTransactionOps {
+@@ -89,6 +89,52 @@ impl CallStack {
+     }
+ }
+ 
++#[cfg(target_os = "android")]
++pub static ANDROID_SIGNATURE_WAIT: OnceLock<fn(String, String, String, u32) -> String> =
++    OnceLock::new();
++
++async fn confirm_signature_poll(
++    rpc_client: &RpcClient,
++    signature: &solana_sdk::signature::Signature,
++    recent_blockhash: &solana_sdk::hash::Hash,
++) -> Result<(), KoraError> {
++    let started = std::time::Instant::now();
++    let max_wait = std::time::Duration::from_secs(30);
++    let mut last_blockhash_check = std::time::Instant::now();
++
++    tokio::time::sleep(std::time::Duration::from_millis(350)).await;
++    loop {
++        if let Ok(statuses) = rpc_client.get_signature_statuses(&[*signature]).await {
++            if let Some(Some(status)) = statuses.value.into_iter().next() {
++                if let Some(err) = status.err {
++                    return Err(KoraError::RpcError(format!("Transaction failed on-chain: {err}")));
++                }
++                if status.satisfies_commitment(CommitmentConfig::confirmed()) {
++                    return Ok(());
++                }
++            }
++        }
++        let elapsed = started.elapsed();
++        if elapsed >= max_wait {
++            return Err(KoraError::RpcError("Transaction confirmation timed out".to_string()));
++        }
++        if elapsed >= std::time::Duration::from_secs(15)
++            && last_blockhash_check.elapsed() >= std::time::Duration::from_secs(5)
++        {
++            last_blockhash_check = std::time::Instant::now();
++            if let Ok(false) = rpc_client
++                .is_blockhash_valid(recent_blockhash, CommitmentConfig::confirmed())
++                .await
++            {
++                return Err(KoraError::RpcError(
++                    "Transaction blockhash expired before confirmation".to_string(),
++                ));
++            }
++        }
++        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
++    }
++}
++
+ /// A fully resolved transaction with lookup tables and inner instructions resolved
+ pub struct VersionedTransactionResolved {
+     pub transaction: VersionedTransaction,
+@@ -129,6 +175,8 @@ pub struct VersionedTransactionResolved {
+     parsed_token2022_security_instructions: OnceLock<Vec<Token2022SecurityInstruction>>,
+ 
+     fee_payer_outflow: Option<(Pubkey, (i128, u64))>,
++
++    pub(crate) prefetched_base_fee: Option<u64>,
+ }
+ 
+ impl Deref for VersionedTransactionResolved {
+@@ -168,7 +216,7 @@ pub trait VersionedTransactionOps {
      async fn sign_transaction(
          &mut self,
          config: &Config,
@@ -441,7 +810,7 @@ index fa99e1c..230b237 100644
          rpc_client: &RpcClient,
          will_send: bool,
          user_id: Option<&str>,
-@@ -176,7 +176,7 @@ pub trait VersionedTransactionOps {
+@@ -176,7 +224,7 @@ pub trait VersionedTransactionOps {
      async fn sign_and_send_transaction(
          &mut self,
          config: &Config,
@@ -450,7 +819,15 @@ index fa99e1c..230b237 100644
          rpc_client: &std::sync::Arc<RpcClient>,
          respond_after: RespondAfter,
          user_id: Option<&str>,
-@@ -473,7 +473,7 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
+@@ -267,6 +315,7 @@ impl VersionedTransactionResolved {
+             parsed_bpf_loader_upgradeable_instructions: OnceLock::new(),
+             parsed_token2022_security_instructions: OnceLock::new(),
+             fee_payer_outflow: None,
++            prefetched_base_fee: None,
+         }
+     }
+ 
+@@ -473,7 +522,7 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
      async fn sign_transaction(
          &mut self,
          config: &Config,
@@ -459,7 +836,55 @@ index fa99e1c..230b237 100644
          rpc_client: &RpcClient,
          will_send: bool,
          user_id: Option<&str>,
-@@ -600,7 +600,7 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
+@@ -507,7 +556,8 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
+             transfer_hook_validation_flow,
+         )?;
+         let appends_lighthouse_assertion = config.kora.lighthouse.enabled && !will_send;
+-        let fee_calculation = FeeConfigUtil::estimate_kora_fee(
++        let prefetched_base_fee = self.prefetched_base_fee;
++        let fee_calculation = FeeConfigUtil::estimate_kora_fee_with_base_fee(
+             self,
+             &fee_payer,
+             config.validation.is_payment_required(),
+@@ -516,6 +566,7 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
+             transfer_hook_validation_flow,
+             None,
+             appends_lighthouse_assertion,
++            prefetched_base_fee,
+         )
+         .await?;
+ 
+@@ -549,14 +600,21 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
+             transaction.message.set_recent_blockhash(blockhash.0);
+         }
+ 
+-        let estimated_fee = TransactionFeeUtil::get_estimate_fee_resolved(rpc_client, self)
+-            .await?
+-            .checked_add(TransactionFeeUtil::get_lighthouse_assertion_fee(
+-                self,
+-                &fee_payer,
+-                appends_lighthouse_assertion,
+-            )?)
+-            .ok_or_else(|| KoraError::ValidationError("Estimated fee overflow".to_string()))?;
++        let estimated_fee = if fee_calculation.base_fee > 0 {
++            fee_calculation.base_fee
++        } else {
++            let raw_fee = match prefetched_base_fee {
++                Some(fee) => fee,
++                None => TransactionFeeUtil::get_estimate_fee_resolved(rpc_client, self).await?,
++            };
++            raw_fee
++                .checked_add(TransactionFeeUtil::get_lighthouse_assertion_fee(
++                    self,
++                    &fee_payer,
++                    appends_lighthouse_assertion,
++                )?)
++                .ok_or_else(|| KoraError::ValidationError("Estimated fee overflow".to_string()))?
++        };
+         validator.validate_lamport_fee(estimated_fee)?;
+ 
+         let permitted_lamport_outflow = if appends_lighthouse_assertion {
+@@ -600,7 +658,7 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
      async fn sign_and_send_transaction(
          &mut self,
          config: &Config,
@@ -468,6 +893,91 @@ index fa99e1c..230b237 100644
          rpc_client: &std::sync::Arc<RpcClient>,
          respond_after: RespondAfter,
          user_id: Option<&str>,
+@@ -617,12 +675,80 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
+ 
+         match respond_after {
+             RespondAfter::Confirmed => {
+-                let signature = rpc_client
+-                    .send_and_confirm_transaction(&transaction)
++                #[cfg(target_os = "android")]
++                let ws_wait = {
++                    let expected_sig = transaction
++                        .signatures
++                        .first()
++                        .ok_or_else(|| {
++                            KoraError::InvalidTransaction(
++                                "Signed transaction has no signatures".to_string(),
++                            )
++                        })?
++                        .to_string();
++                    ANDROID_SIGNATURE_WAIT.get().copied().map(|wait_fn| {
++                        let url = rpc_client.url();
++                        tokio::task::spawn_blocking(move || {
++                            wait_fn(url, expected_sig, "confirmed".to_string(), 30_000)
++                        })
++                    })
++                };
++
++                let sent_sig = match rpc_client
++                    .send_transaction_with_config(&transaction, skip_preflight_config)
+                     .await
+-                    .map_err(|e| KoraError::RpcError(sanitize_error!(e)))?;
++                {
++                    Ok(sig) => sig,
++                    Err(e) => {
++                        #[cfg(target_os = "android")]
++                        if let Some(handle) = ws_wait {
++                            handle.abort();
++                        }
++                        return Err(KoraError::RpcError(sanitize_error!(e)));
++                    }
++                };
++
++                #[cfg(target_os = "android")]
++                if let Some(mut handle) = ws_wait {
++                    let ws_outcome = tokio::select! {
++                        res = &mut handle => Some(res),
++                        _ = tokio::time::sleep(std::time::Duration::from_millis(1500)) => {
++                            if let Ok(statuses) = rpc_client.get_signature_statuses(&[sent_sig]).await {
++                                if let Some(Some(status)) = statuses.value.into_iter().next() {
++                                    if let Some(err) = status.err {
++                                        handle.abort();
++                                        return Err(KoraError::RpcError(format!(
++                                            "Transaction failed on-chain: {err}"
++                                        )));
++                                    }
++                                    if status.satisfies_commitment(CommitmentConfig::confirmed()) {
++                                        handle.abort();
++                                        return Ok((sent_sig.to_string(), encoded));
++                                    }
++                                }
++                            }
++                            Some(handle.await)
++                        }
++                    };
++                    if let Some(Ok(outcome)) = ws_outcome {
++                        if outcome == "ok" {
++                            return Ok((sent_sig.to_string(), encoded));
++                        }
++                        if let Some(chain_err) = outcome.strip_prefix("err:") {
++                            return Err(KoraError::RpcError(format!(
++                                "Transaction failed on-chain: {chain_err}"
++                            )));
++                        }
++                    }
++                }
+ 
+-                Ok((signature.to_string(), encoded))
++                confirm_signature_poll(
++                    rpc_client,
++                    &sent_sig,
++                    transaction.message.recent_blockhash(),
++                )
++                .await?;
++                Ok((sent_sig.to_string(), encoded))
+             }
+             RespondAfter::Sent => {
+                 let signature = rpc_client
 diff --git a/crates/lib/src/validator/config_validator/transactions.rs b/crates/lib/src/validator/config_validator/transactions.rs
 index bf73f58..c5c87a5 100644
 --- a/crates/lib/src/validator/config_validator/transactions.rs

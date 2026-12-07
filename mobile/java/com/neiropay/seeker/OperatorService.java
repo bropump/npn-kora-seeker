@@ -289,6 +289,7 @@ public class OperatorService extends Service {
     @Override public void onDestroy() {
         stopping = true;
         membership.shutdownNow();
+        Engine.closeSignatureWs();
         Engine.stop();
         Thread w = worker;
         if (w != null && w.isAlive()) {

@@ -19,6 +19,7 @@ import javax.crypto.spec.SecretKeySpec;
 /** Created separately in the UI and operator processes. Enrollment uses an app-private file lock. */
 public final class ManagedRpc extends Application {
     static final String URL = "https://rpc.neiropay.app";
+    static final String EMPTY_SHA256 = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
     public static final class AuthRejectedException extends IOException {
         static final String MESSAGE = "Managed RPC requires the official signed NPN release on a verified Seeker. Enter your own HTTPS mainnet RPC in Settings.";
         AuthRejectedException() { super(MESSAGE); }
@@ -238,6 +239,33 @@ public final class ManagedRpc extends Application {
     }
     static String send(String json) throws Exception {
         return signedPost("/", utf(json));
+    }
+    static java.util.Map<String, String> wsHeaders(boolean forceReenroll) throws Exception {
+        KeyEntry entry = cachedKeyEntry;
+        String alias = entry != null ? entry.alias : current();
+        if (forceReenroll) {
+            clearCachedKey(alias);
+            alias = enroll(alias);
+        } else if (alias.isEmpty() || payer == null) {
+            alias = enroll("");
+        }
+        String nonce = fastNonce();
+        String time = Long.toString(System.currentTimeMillis());
+        String msg = "NPN RPC v1\n" + payer + "\n" + time + "\n" + nonce + "\n" + EMPTY_SHA256;
+        String proof;
+        try {
+            proof = signProof(alias, utf(msg));
+        } catch (EnrollmentExpired e) {
+            clearCachedKey(alias);
+            alias = enroll(alias);
+            proof = signProof(alias, utf(msg));
+        }
+        java.util.LinkedHashMap<String, String> headers = new java.util.LinkedHashMap<>(4);
+        headers.put("NPN-Payer", payer);
+        headers.put("NPN-Time", time);
+        headers.put("NPN-Nonce", nonce);
+        headers.put("NPN-Proof", proof);
+        return headers;
     }
     static void ensureRelayEnrollment() throws Exception {
         long now = SystemClock.elapsedRealtime();

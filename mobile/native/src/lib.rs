@@ -33,6 +33,45 @@ fn fetch_prices(ids: String) -> Result<String, String> {
     Ok(value)
 }
 
+fn wait_signature(rpc_url: String, signature: String, commitment: String, timeout_ms: u32) -> String {
+    let Some((vm, class)) = PRICE_JVM.get() else {
+        return "fallback:uninitialized".into();
+    };
+    let Ok(mut env) = vm.attach_current_thread() else {
+        return "fallback:attach".into();
+    };
+    let (Ok(jurl), Ok(jsig), Ok(jcommit)) = (
+        env.new_string(rpc_url),
+        env.new_string(signature),
+        env.new_string(commitment),
+    ) else {
+        return "fallback:string".into();
+    };
+    let res = env.call_static_method(
+        <&JClass>::from(class.as_obj()),
+        "waitSignature",
+        "(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;I)Ljava/lang/String;",
+        &[
+            (&jurl).into(),
+            (&jsig).into(),
+            (&jcommit).into(),
+            jni::objects::JValue::Int(timeout_ms as i32),
+        ],
+    );
+    if env.exception_check().unwrap_or(true) {
+        let _ = env.exception_clear();
+        return "fallback:exception".into();
+    }
+    res.and_then(|v| v.l())
+        .ok()
+        .filter(|obj| !obj.is_null())
+        .and_then(|obj| {
+            let s = JString::from(obj);
+            env.get_string(&s).ok().map(String::from)
+        })
+        .unwrap_or_else(|| "fallback:null".into())
+}
+
 fn init_tls(env: &mut JNIEnv, context: &JObject) -> Result<()> {
     let mut ready = TLS_INIT.lock().unwrap();
     if *ready {
@@ -41,6 +80,7 @@ fn init_tls(env: &mut JNIEnv, context: &JObject) -> Result<()> {
     let class = env.find_class("com/neiropay/seeker/Engine")?;
     let _ = PRICE_JVM.set((env.get_java_vm()?, env.new_global_ref(class)?));
     let _ = kora_lib::oracle::jupiter::ANDROID_PRICES.set(fetch_prices);
+    let _ = kora_lib::transaction::ANDROID_SIGNATURE_WAIT.set(wait_signature);
     let c = env.new_local_ref(context)?;
     verify05::android::init_with_env(env, c)?;
     let c = env.new_local_ref(context)?;
