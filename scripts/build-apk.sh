@@ -7,8 +7,7 @@ ORIG_PWD="$(pwd)"
 
 OFFICIAL_PACKAGE_ID="com.neiropay.seeker"
 COMMUNITY_PACKAGE_ID="com.neiropay.seeker.community"
-DEFAULT_MANAGED_RPC="https://rpc.neiropay.app"
-KORA_COMMIT="5ab6494af08129a2de878c72aa51deacb40615e6"
+KORA_COMMIT="4f6d706a0073530c9058ca1512120768965eb812"
 
 usage() {
   cat <<'EOF'
@@ -21,18 +20,16 @@ Quickstart (Community / Self-Signed Build):
   # 1. Create a personal PKCS12 RSA-3072 signing keystore (chmod 600)
   scripts/build-apk.sh --init-keystore ~/npn-community.p12 --community
 
-  # 2. Build, sign, verify, and install with your own HTTPS Solana mainnet RPC
+  # 2. Build, sign, verify, and install with your own signing key
   scripts/build-apk.sh \
     --keystore ~/npn-community.p12 \
     --community \
-    --rpc https://mainnet.helius-rpc.com/?api-key=YOUR_KEY \
     --install
 
   # Or initialize a new keystore AND build in one command:
   scripts/build-apk.sh \
     --init-keystore ~/npn-community.p12 \
-    --community \
-    --rpc https://mainnet.helius-rpc.com/?api-key=YOUR_KEY
+    --community --build
 
   # Fast UI / APK rebuild reusing existing libneiro_seeker.so:
   scripts/build-apk.sh --keystore ~/npn-community.p12 --community --skip-native
@@ -54,25 +51,17 @@ Options:
                             com.neiropay.seeker.community (unless --package-id is set).
   --package-id <id>         Android applicationId (default: com.neiropay.seeker, or
                             com.neiropay.seeker.community with --community).
-  --rpc <https://...>       Bake a custom default HTTPS Solana mainnet RPC into
-                            BuildConfig.DEFAULT_RPC_URL.
   --official-signer <hex>   Bake expected official 64-char SHA-256 cert digest into
                             BuildConfig.OFFICIAL_SIGNER_SHA256 (official releases).
-  --version-code <int>      Override Android versionCode (default: 27).
-  --version-name <str>      Override Android versionName (default: 0.22.3).
+  --version-code <int>      Override Android versionCode (default: 50).
+  --version-name <str>      Override Android versionName (default: 0.26.0).
   --output <path>           Output APK path (default: mobile/build/NPN-Kora-Seeker.apk).
   --skip-native             Skip Rust native build and reuse existing libneiro_seeker.so.
   --install                 Install signed APK onto a connected Seeker via adb install -r.
   --build                   Force building immediately when combined with --init-keystore.
   -h, --help                Show this help message and exit.
 
-Security Note:
-  The free Managed RPC (https://rpc.neiropay.app) requires Android Hardware Key
-  Attestation on a genuine locked Seeker. By default (ALLOW_COMMUNITY_BUILDS=false),
-  the gateway admits only official signed com.neiropay.seeker releases; when a
-  gateway opts into ALLOW_COMMUNITY_BUILDS=true, community-signed Seeker builds
-  are admitted under strict feePayer==payer enforcement and tighter hourly/daily
-  quotas. For dedicated quota, pass --rpc https://... or configure Settings.
+Configure your provider’s HTTPS mainnet RPC in the app after installation.
 EOF
 }
 
@@ -438,13 +427,9 @@ print_fingerprint_block() {
 
 ensure_kora_checkout() {
   if [ -d "$REPO_ROOT/kora/crates/lib" ]; then
-    info "Using existing patched kora checkout at $REPO_ROOT/kora"
-    return 0
-  fi
-
-  if [ -d "$REPO_ROOT/../kora/crates/lib" ]; then
-    info "Linking existing patched kora checkout from $REPO_ROOT/../kora"
-    ln -sfn "../kora" "$REPO_ROOT/kora"
+    [ "$(git -C "$REPO_ROOT/kora" rev-parse HEAD)" = "$KORA_COMMIT" ] &&
+      git -C "$REPO_ROOT/kora" diff HEAD --binary | cmp -s - "$REPO_ROOT/android-kora.patch" ||
+      die "Kora checkout differs from the release pin or Android patch. Move it aside and run --prepare-kora."
     return 0
   fi
 
@@ -471,7 +456,6 @@ KEY_PASS_ENV_VAR=""
 CERT_DNAME=""
 COMMUNITY_MODE=0
 PACKAGE_ID=""
-RPC_URL=""
 OFFICIAL_SIGNER=""
 VERSION_CODE=""
 VERSION_NAME=""
@@ -527,10 +511,7 @@ while [ $# -gt 0 ]; do
       shift 2
       ;;
     --rpc)
-      [ $# -ge 2 ] || die "--rpc requires an https:// URL"
-      RPC_URL="$2"
-      HAS_BUILD_FLAGS=1
-      shift 2
+      die "Set your private Solana RPC in app Settings after installation."
       ;;
     --official-signer)
       [ $# -ge 2 ] || die "--official-signer requires a 64-char SHA-256 hex digest"
@@ -655,7 +636,7 @@ if [ -n "$INIT_KEYSTORE" ]; then
   if [ "$HAS_BUILD_FLAGS" -eq 0 ] && [ "$FORCE_BUILD" -eq 0 ]; then
     echo "Keystore created successfully (permissions 600). Keep this file private and backed up."
     echo "Next step — build & sign a community APK:"
-    echo "  scripts/build-apk.sh --keystore \"$INIT_KEYSTORE\" --alias \"$KEY_ALIAS\" --community --rpc https://YOUR-MAINNET-RPC --install"
+    echo "  scripts/build-apk.sh --keystore \"$INIT_KEYSTORE\" --alias \"$KEY_ALIAS\" --community --install"
     exit 0
   fi
 fi
@@ -702,13 +683,6 @@ if [[ ! "$PACKAGE_ID" =~ ^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$ ]]; t
   die "Invalid --package-id: '$PACKAGE_ID'"
 fi
 
-# Validate RPC URL if provided
-if [ -n "$RPC_URL" ]; then
-  if [[ "$RPC_URL" != https://* ]] || [[ "$RPC_URL" =~ [[:space:]\"\\] ]]; then
-    die "Invalid --rpc URL (must be a valid https:// URL without spaces or quotes): '$RPC_URL'"
-  fi
-fi
-
 # Normalize & validate --official-signer if provided
 if [ -n "$OFFICIAL_SIGNER" ]; then
   OFFICIAL_SIGNER="$(printf '%s' "$OFFICIAL_SIGNER" | tr -d ':' | tr '[:upper:]' '[:lower:]')"
@@ -734,15 +708,9 @@ if [ "$PACKAGE_ID" = "$OFFICIAL_PACKAGE_ID" ]; then
     echo "" >&2
     warn "Building with official package ID '$OFFICIAL_PACKAGE_ID' using a third-party/unpinned signing key ($KEYSTORE_HEX_FP)."
     echo "  - Installing over an official release will fail with INSTALL_FAILED_UPDATE_INCOMPATIBLE." >&2
-    echo "  - Under default gateway mode (ALLOW_COMMUNITY_BUILDS=false), the free Managed RPC" >&2
-    echo "    ($DEFAULT_MANAGED_RPC) requires the official signing key via Hardware Key Attestation" >&2
-    echo "    and rejects third-party keys (HTTP 403). Even if ALLOW_COMMUNITY_BUILDS=true is enabled," >&2
-    echo "    third-party keys are placed in the rate-limited community tier (never official tier)." >&2
-    echo "  - For community builds, pass: --community --rpc https://<your-mainnet-rpc>" >&2
+    echo "  - Use --community to install alongside the official APK." >&2
     echo "" >&2
   fi
-elif [ "$COMMUNITY_MODE" -eq 1 ] && [ -z "$RPC_URL" ]; then
-  warn "Building community APK without --rpc. Managed RPC ($DEFAULT_MANAGED_RPC) requires either ALLOW_COMMUNITY_BUILDS=true on the gateway (locked Seeker hardware, feePayer==payer, community quota) or your own HTTPS Solana mainnet RPC in Settings / --rpc."
 fi
 
 # Auto-discover Android SDK, Build Tools, and Gradle
@@ -756,21 +724,18 @@ echo "  ANDROID_HOME     : $ANDROID_HOME"
 echo "  SDK_TOOLS        : $SDK_TOOLS"
 echo "  GRADLE           : $GRADLE"
 echo "  Package ID       : $PACKAGE_ID"
-echo "  Default RPC      : ${RPC_URL:-$DEFAULT_MANAGED_RPC}"
 echo "  Signer SHA-256   : $KEYSTORE_HEX_FP"
 
 # Build or verify native Rust library
 NATIVE_SO="$REPO_ROOT/mobile/native/target/aarch64-linux-android/release/libneiro_seeker.so"
-STAGED_SO="$REPO_ROOT/mobile/build/native-libs/arm64-v8a/libneiro_seeker.so"
 
 if [ "$SKIP_NATIVE" -eq 1 ]; then
-  if [ -f "$NATIVE_SO" ]; then
-    info "Skipping native Rust build (--skip-native); reusing $NATIVE_SO"
-  elif [ -f "$STAGED_SO" ]; then
-    info "Skipping native Rust build (--skip-native); reusing $STAGED_SO"
-  else
-    die "--skip-native specified, but no prebuilt libneiro_seeker.so found. Run without --skip-native first."
-  fi
+  receipt="$NATIVE_SO.receipt"
+  [ -f "$NATIVE_SO" ] && [ -f "$receipt" ] &&
+    [ "$(sed -n '1p' "$receipt")" = "$KORA_COMMIT" ] &&
+    [ "$(sed -n '2p' "$receipt")" = "$(shasum -a 256 "$NATIVE_SO" | cut -d' ' -f1)" ] ||
+    die "Cannot verify the cached engine for this Kora release. Run without --skip-native."
+  info "Reusing verified Kora engine $NATIVE_SO"
 else
   discover_android_ndk
   echo "  ANDROID_NDK_ROOT : $ANDROID_NDK_ROOT"
@@ -792,9 +757,6 @@ fi
 
 # Assemble Gradle passthrough properties
 GRADLE_ARGS=("-PnpnApplicationId=$PACKAGE_ID")
-if [ -n "$RPC_URL" ]; then
-  GRADLE_ARGS+=("-PnpnDefaultRpc=$RPC_URL")
-fi
 if [ -n "$OFFICIAL_SIGNER" ]; then
   GRADLE_ARGS+=("-PnpnOfficialSignerSha256=$OFFICIAL_SIGNER")
 fi
@@ -824,7 +786,6 @@ echo "================================================================"
 echo "Build & Signature Verification SUCCEEDED"
 echo "  APK Path       : $APK_OUT_PATH"
 echo "  Package ID     : $PACKAGE_ID"
-echo "  Default RPC    : ${RPC_URL:-$DEFAULT_MANAGED_RPC}"
 echo "  Cert SHA-256   : ${VERIFIED_SHA256:-$KEYSTORE_HEX_FP}"
 echo "================================================================"
 

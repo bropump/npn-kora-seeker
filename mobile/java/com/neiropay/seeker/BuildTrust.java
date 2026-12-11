@@ -63,8 +63,4 @@ public final class BuildTrust {
         return ctx != null && !BuildConfig.OFFICIAL_PACKAGE_ID.equals(ctx.getPackageName());
     }
 
-    public static String defaultRpc(Context ctx) {
-        String configured = BuildConfig.DEFAULT_RPC_URL;
-        return (configured != null && !configured.isEmpty()) ? configured : ManagedRpc.URL;
-    }
 }

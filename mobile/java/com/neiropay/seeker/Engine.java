@@ -5,35 +5,15 @@ import android.os.SystemClock;
 import com.neovisionaries.ws.client.*;
 import org.json.JSONArray;
 import org.json.JSONObject;
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.util.Map;
 import java.util.concurrent.*;
 import java.util.concurrent.atomic.AtomicInteger;
-import javax.net.ssl.HttpsURLConnection;
 
 final class Engine {
     static { System.loadLibrary("neiro_seeker"); }
     static final String DEFAULT_PRICE_IDS = "So11111111111111111111111111111111111111112," + Chain.NEIRO;
-    private static final long PRICE_HOT_MS = 5_000L;
-    private static final long PRICE_SWR_MS = 10_000L;
-    private static final long PRICE_STALE_FALLBACK_MS = 25_000L;
-    private static final int PRICE_CACHE_LIMIT = 64;
     private static final long WS_IDLE_CLOSE_MS = 30_000L;
 
-    private static final class CachedPrice {
-        final String body;
-        final long fetchedAt;
-        CachedPrice(String body, long fetchedAt) {
-            this.body = body;
-            this.fetchedAt = fetchedAt;
-        }
-    }
-
-    private static final ConcurrentHashMap<String, CachedPrice> priceCache = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, CompletableFuture<String>> priceInFlight = new ConcurrentHashMap<>();
+    private static volatile PriceFeed priceFeed = PriceFeed.npn();
 
     private static final Object WS_LOCK = new Object();
     private static final ConcurrentHashMap<String, SignatureWsSession> wsPool = new ConcurrentHashMap<>();
@@ -59,35 +39,21 @@ final class Engine {
         private boolean closed;
         private ScheduledFuture<?> idleCloseTask;
 
-        SignatureWsSession(String wsUrl, boolean managed) throws Exception {
+        SignatureWsSession(String wsUrl) throws Exception {
             this.wsUrl = wsUrl;
-            this.ws = connectSocket(wsUrl, managed);
+            this.ws = connectSocket(wsUrl);
         }
 
-        private WebSocket connectSocket(String url, boolean managed) throws Exception {
-            WebSocket socket = buildSocket(url, managed, false);
-            try {
-                socket.connect();
-            } catch (OpeningHandshakeException e) {
-                if (managed && e.getStatusLine() != null && e.getStatusLine().getStatusCode() == 401) {
-                    socket = buildSocket(url, true, true);
-                    socket.connect();
-                } else {
-                    throw e;
-                }
-            }
+        private WebSocket connectSocket(String url) throws Exception {
+            WebSocket socket = buildSocket(url);
+            socket.connect();
             try { socket.getSocket().setTcpNoDelay(true); } catch (Exception ignored) {}
             return socket;
         }
 
-        private WebSocket buildSocket(String url, boolean managed, boolean forceReenroll) throws Exception {
+        private WebSocket buildSocket(String url) throws Exception {
             WebSocket socket = new WebSocketFactory().setConnectionTimeout(4000).createSocket(url);
             socket.setPingInterval(20000).setFrameQueueSize(32).setMaxPayloadSize(65536);
-            if (managed) {
-                for (Map.Entry<String, String> h : ManagedRpc.wsHeaders(forceReenroll).entrySet()) {
-                    socket.addHeader(h.getKey(), h.getValue());
-                }
-            }
             socket.addListener(new WebSocketAdapter() {
                 @Override public void onTextMessage(WebSocket w, String text) {
                     handleMessage(text);
@@ -239,21 +205,14 @@ final class Engine {
 
     private static SignatureWsSession acquireWs(String rpcUrl) throws Exception {
         if (rpcUrl == null || rpcUrl.isEmpty()) return null;
-        boolean managed = ManagedRpc.URL.equals(rpcUrl);
-        String wsUrl;
-        if (managed) {
-            wsUrl = "wss://rpc.neiropay.app/ws";
-        } else if (rpcUrl.startsWith("https://")) {
-            wsUrl = "wss://" + rpcUrl.substring(8);
-        } else {
-            return null;
-        }
+        ProviderRpc.requireHttps(rpcUrl);
+        String wsUrl = "wss://" + rpcUrl.substring(8);
         SignatureWsSession existing = wsPool.get(wsUrl);
         if (existing != null && existing.tryReserve()) return existing;
         synchronized (WS_LOCK) {
             existing = wsPool.get(wsUrl);
             if (existing != null && existing.tryReserve()) return existing;
-            SignatureWsSession fresh = new SignatureWsSession(wsUrl, managed);
+            SignatureWsSession fresh = new SignatureWsSession(wsUrl);
             if (!fresh.tryReserve()) {
                 fresh.closeNow("fallback:closed");
                 return null;
@@ -292,114 +251,28 @@ final class Engine {
     static native String transferDraft(String source, String destination, String blockhash, long amount, boolean token);
     static native String priceCheck(Context ctx);
 
+    static synchronized void reloadPriceFeed(Context context) throws Exception {
+        priceFeed = PriceFeedSettings.load(context).activeFeed();
+    }
+
+    // Diagnostics run in the activity process. Kora runs in the separate operator process.
+    static synchronized String verifyPriceFeed(Context context, PriceFeed feed) throws Exception {
+        feed.priceResponse(DEFAULT_PRICE_IDS);
+        PriceFeed previous = priceFeed;
+        priceFeed = feed;
+        try { return priceCheck(context); }
+        finally { priceFeed = previous; }
+    }
+
     static void prewarmPrices() {
-        refreshPriceAsync(DEFAULT_PRICE_IDS);
+        priceFeed.refreshPriceAsync(DEFAULT_PRICE_IDS);
     }
 
     static String priceResponse(String ids) throws Exception {
-        if (ids == null || ids.length() > 6000 || !ids.matches("[1-9A-HJ-NP-Za-km-z]{32,44}(,[1-9A-HJ-NP-Za-km-z]{32,44})*"))
-            throw new IOException("Invalid price request");
-        long now = SystemClock.elapsedRealtime();
-        CachedPrice cached = priceCache.get(ids);
-        if (cached != null) {
-            long age = now - cached.fetchedAt;
-            if (age < PRICE_HOT_MS) {
-                return cached.body;
-            }
-            if (age < PRICE_SWR_MS) {
-                refreshPriceAsync(ids);
-                return cached.body;
-            }
-        }
-        try {
-            return fetchPriceCoalesced(ids);
-        } catch (Exception e) {
-            if (cached != null && SystemClock.elapsedRealtime() - cached.fetchedAt < PRICE_STALE_FALLBACK_MS) {
-                return cached.body;
-            }
-            throw e;
-        }
-    }
-
-    private static void refreshPriceAsync(String ids) {
-        CompletableFuture<String> created = new CompletableFuture<>();
-        if (priceInFlight.putIfAbsent(ids, created) != null) return;
-        Chain.IO.execute(() -> {
-            try {
-                String body = fetchPrice(ids);
-                if (priceCache.size() >= PRICE_CACHE_LIMIT) priceCache.clear();
-                priceCache.put(ids, new CachedPrice(body, SystemClock.elapsedRealtime()));
-                created.complete(body);
-            } catch (Throwable t) {
-                created.completeExceptionally(t);
-            } finally {
-                priceInFlight.remove(ids, created);
-            }
-        });
-    }
-
-    private static String fetchPriceCoalesced(String ids) throws Exception {
-        CompletableFuture<String> created = new CompletableFuture<>();
-        CompletableFuture<String> existing = priceInFlight.putIfAbsent(ids, created);
-        if (existing != null) {
-            try {
-                return existing.get(15, TimeUnit.SECONDS);
-            } catch (ExecutionException e) {
-                Throwable cause = e.getCause();
-                if (cause instanceof Exception) throw (Exception) cause;
-                throw new IOException("Price request failed", cause);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Price request interrupted", e);
-            }
-        }
-        try {
-            CachedPrice recheck = priceCache.get(ids);
-            if (recheck != null && SystemClock.elapsedRealtime() - recheck.fetchedAt < PRICE_HOT_MS) {
-                created.complete(recheck.body);
-                return recheck.body;
-            }
-            String body = fetchPrice(ids);
-            if (priceCache.size() >= PRICE_CACHE_LIMIT) priceCache.clear();
-            priceCache.put(ids, new CachedPrice(body, SystemClock.elapsedRealtime()));
-            created.complete(body);
-            return body;
-        } catch (Throwable t) {
-            created.completeExceptionally(t);
-            if (t instanceof Exception) throw (Exception) t;
-            if (t instanceof Error) throw (Error) t;
-            throw new IOException("Price request failed", t);
-        } finally {
-            priceInFlight.remove(ids, created);
-        }
-    }
-
-    private static String fetchPrice(String ids) throws Exception {
-        HttpsURLConnection c = (HttpsURLConnection) new URL("https://price.neiropay.app/price/v3?ids=" + ids).openConnection();
-        c.setInstanceFollowRedirects(false); c.setConnectTimeout(5000); c.setReadTimeout(10000);
-        c.setRequestProperty("Accept", "application/json");
-        boolean ok = false;
-        try {
-            if (c.getResponseCode() != 200) throw new IOException("Price HTTP " + c.getResponseCode());
-            try (InputStream in = c.getInputStream()) {
-                byte[] data = in.readNBytes(65537);
-                if (data.length > 65536) throw new IOException("Price response too large");
-                ok = true;
-                return new String(data, StandardCharsets.UTF_8);
-            }
-        } finally {
-            if (!ok) c.disconnect();
-        }
+        return priceFeed.priceResponse(ids);
     }
 
     static native String swapDraft(String payer, String block, String seed, long amount, long minimum, long rent, boolean unwrap);
     static native String describeTransaction(String wire, String feeRecipient);
-    static String managedRpc(String json) throws Exception {
-        try { return ManagedRpc.send(json); }
-        catch (Exception e) {
-            android.util.Log.w("NpnManagedRpc", "Transport failure: " + e.getClass().getSimpleName());
-            throw e;
-        }
-    }
     static native void stop();
 }

@@ -14,7 +14,8 @@ final class Listing {
     static final String PROGRAM = "recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5";
     static final String B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     static final Object LOCK = new Object();
-    final String rpc, url, token, payer, record;
+    final String rpc, url, probeUrl, token, payer, record;
+    private final Context app;
     final byte[] address, recordBytes;
     final SharedPreferences journal;
     String terms, hash;
@@ -24,8 +25,9 @@ final class Listing {
     long ataRent() { return feeAccount.exists ? 0 : feeAccount.rent; }
     long setupCost() { return Math.addExact(Math.addExact(rent, fee), ataRent()); }
     String reviewId() { return terms + "|" + recordMatches + "|" + (rent > 0) + "|" + feeAccount.exists; }
-    Listing(Context ctx, String rpc, String url, String token, String payer) throws Exception {
-        this.rpc = rpc; this.url = url; this.token = token; this.payer = payer;
+    Listing(Context ctx, String rpc, String url, String probeUrl, String token, String payer) throws Exception {
+        app = ctx.getApplicationContext();
+        this.rpc = rpc; this.url = url; this.probeUrl = probeUrl; this.token = token; this.payer = payer;
         address = key(payer);
         MessageDigest sha = MessageDigest.getInstance("SHA-256"); sha.update(address); sha.update(bytes("neiro-kora-fees")); recordBytes = sha.digest(key(PROGRAM));
         record = MainActivity.base58(recordBytes);
@@ -78,12 +80,18 @@ final class Listing {
         sponsoredLimit = v.getLong("max_allowed_lamports"); livePolicy = v;
         String shared = Relay.publicUrl(Relay.DEFAULT_ORIGIN, address, true);
         if (!url.equals(shared)) {
-            String host = new java.net.URI(url).getHost();
-            require(!"relay.neiropay.com".equalsIgnoreCase(host), "Operator URL does not match your wallet");
-            Future<JSONObject> pubFuture = Chain.IO.submit(() -> (JSONObject) Chain.call(url, "getConfig", new JSONObject()));
+            java.net.URI publicUri = new java.net.URI(url);
+            if (publicUri.getRawPath().startsWith("/n/")) {
+                String path = "/n/" + RelayIdentity.get(app).id;
+                require(path.equals(publicUri.getRawPath()) && path.equals(new java.net.URI(probeUrl).getRawPath()),
+                        "Operator URL does not match this installation");
+            } else {
+                require(!"relay.neiropay.com".equalsIgnoreCase(publicUri.getHost()), "Operator URL does not match your wallet");
+            }
+            Future<JSONObject> pubFuture = Chain.IO.submit(() -> (JSONObject) Chain.call(probeUrl, "getConfig", new JSONObject()));
             JSONObject remote, pub;
             try {
-                remote = (JSONObject) Chain.call(url, "getPayerSigner", new JSONObject());
+                remote = (JSONObject) Chain.call(probeUrl, "getPayerSigner", new JSONObject());
                 pub = Chain.await(pubFuture);
             } finally {
                 pubFuture.cancel(false);

@@ -95,7 +95,7 @@ internal fun ListingScreen(
         Stage.Withdraw -> "Withdraw NEIRO"
         Stage.Retry -> "Check again"
         Stage.Done -> "Back to operator"
-        Stage.Pending -> "Check confirmation"
+        Stage.Pending -> "Back to operator"
         Stage.Ready -> if (leaving) "Leave network" else if (state.repair) "Create NEIRO account" else if (state.update) "Update listing" else "Join network"
     }
 
@@ -134,7 +134,7 @@ internal fun ListingScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    if (state.stage == Stage.Pending) {
+                    if (state.canResend && state.stage == Stage.Pending) {
                         OutlinedButton(
                             onClick = onResend,
                             shape = CircleShape,
@@ -222,7 +222,7 @@ internal fun ListingScreen(
                             style = MaterialTheme.typography.bodyMedium,
                             color = npn.heroSubtext
                         )
-                        if (state.stage == Stage.Submitting) {
+                        if (state.stage == Stage.Pending || state.stage == Stage.Submitting) {
                             LinearProgressIndicator(
                                 modifier = Modifier
                                     .fillMaxWidth()

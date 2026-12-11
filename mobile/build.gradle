@@ -13,7 +13,7 @@ if (!(rawAppId ==~ /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/)) {
     throw new GradleException("Invalid npnApplicationId / NPN_APPLICATION_ID: '${rawAppId}'")
 }
 
-def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '28').toString().trim()
+def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '50').toString().trim()
 int appVersionCode
 try {
     appVersionCode = Integer.parseInt(rawVersionCode)
@@ -24,7 +24,7 @@ if (appVersionCode <= 0) {
     throw new GradleException("Invalid npnVersionCode / NPN_VERSION_CODE (must be > 0): '${rawVersionCode}'")
 }
 
-def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.23.0').toString().trim()
+def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.26.0').toString().trim()
 if (appVersionName.isEmpty() || appVersionName.contains('"') || appVersionName.contains('\n') || appVersionName.contains('\r')) {
     throw new GradleException("Invalid npnVersionName / NPN_VERSION_NAME: '${appVersionName}'")
 }
@@ -33,19 +33,6 @@ def officialSignerSha256 = (findProperty('npnOfficialSignerSha256') ?: System.ge
         .toString().trim().toLowerCase(Locale.ROOT)
 if (!officialSignerSha256.isEmpty() && !(officialSignerSha256 ==~ /^[0-9a-f]{64}$/)) {
     throw new GradleException("Invalid npnOfficialSignerSha256 / NPN_OFFICIAL_SIGNER_SHA256: must be empty or 64-character hex")
-}
-
-def defaultRpcUrl = (findProperty('npnDefaultRpc') ?: System.getenv('NPN_DEFAULT_RPC') ?: 'https://rpc.neiropay.app').toString().trim()
-if (!defaultRpcUrl.startsWith('https://') || defaultRpcUrl.contains('"') || defaultRpcUrl.contains('\\') || defaultRpcUrl =~ /[\s\u0000-\u001F]/) {
-    throw new GradleException("Invalid npnDefaultRpc / NPN_DEFAULT_RPC: must be a valid https:// URL")
-}
-try {
-    def parsedRpc = new URI(defaultRpcUrl)
-    if (!'https'.equalsIgnoreCase(parsedRpc.scheme) || parsedRpc.host == null || parsedRpc.host.trim().isEmpty()) {
-        throw new GradleException("Invalid npnDefaultRpc / NPN_DEFAULT_RPC: missing HTTPS host")
-    }
-} catch (URISyntaxException e) {
-    throw new GradleException("Invalid npnDefaultRpc / NPN_DEFAULT_RPC URL: ${e.message}", e)
 }
 
 def signingProps = new Properties()
@@ -94,6 +81,10 @@ if (hasReleaseSigning && !releaseKeystoreFile.isFile()) {
     throw new GradleException("Configured release keystore does not exist: ${releaseKeystoreFile}")
 }
 
+def koraLock = file('native/Cargo.lock').text =~ /(?m)^name = "kora-lib"\r?\nversion = "([^"]+)"/
+if (!koraLock.find()) throw new GradleException('Kora version missing from native Cargo.lock')
+def koraVersion = koraLock.group(1)
+
 android {
     namespace 'com.neiropay.seeker'
     compileSdk 37
@@ -101,12 +92,12 @@ android {
         applicationId rawAppId
         minSdk 33
         targetSdk 35
+        buildConfigField "String", "KORA_VERSION", "\"${koraVersion}\""
         versionCode appVersionCode
         versionName appVersionName
         ndk { abiFilters 'arm64-v8a' }
         buildConfigField "String", "OFFICIAL_PACKAGE_ID", "\"${officialPackageId}\""
         buildConfigField "String", "OFFICIAL_SIGNER_SHA256", "\"${officialSignerSha256}\""
-        buildConfigField "String", "DEFAULT_RPC_URL", "\"${defaultRpcUrl}\""
     }
     signingConfigs {
         if (hasReleaseSigning) {
@@ -153,6 +144,8 @@ android {
 }
 
 dependencies {
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.jetbrains.kotlinx:kotlinx-coroutines-test:1.9.0'
     implementation 'com.google.android.material:material:1.14.0'
     implementation fileTree(dir: '../jars', include: ['*.jar'], exclude: ['kotlin.jar'])
     implementation 'androidx.activity:activity-compose:1.13.0'

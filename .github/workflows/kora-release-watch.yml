@@ -1,0 +1,24 @@
+name: Check bundled Kora against upstream
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
+        with:
+          persist-credentials: false
+      - name: Compare with the newest stable Rust release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          latest=$(gh api --paginate 'repos/solana-foundation/kora/releases?per_page=100' --jq '.[] | select(.draft == false and .prerelease == false) | .tag_name' | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -1)
+          bundled=$(python3 -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("mobile/native/Cargo.lock","rb"))["package"] if p["name"]=="kora-lib"))')
+          echo "Bundled Kora $bundled · upstream $latest" | tee -a "$GITHUB_STEP_SUMMARY"
+          test -n "$latest" && test "$latest" = "$bundled"

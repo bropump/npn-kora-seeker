@@ -9,7 +9,6 @@ import java.util.concurrent.*;
 
 final class Chain {
     static final String TOKEN_PROGRAM = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
-    static final String DEFAULT_RPC = ManagedRpc.URL;
     static final String NEIRO = "CTg3ZgYx79zrE1MteDVkmkcGniiFrK1hJ6yiabropump";
     private static final long MAINNET_CACHE_TTL_MS = 5 * 60_000L;
     private static final int CACHE_LIMIT = 32;
@@ -48,9 +47,7 @@ final class Chain {
     }
 
     static void requireHttps(String url) {
-        android.net.Uri u = android.net.Uri.parse(url);
-        if (!"https".equals(u.getScheme()) || u.getHost() == null || u.getUserInfo() != null)
-            throw new IllegalArgumentException("Enter an HTTPS mainnet RPC URL.");
+        ProviderRpc.requireHttps(url);
     }
 
     static long checkMainnet(String url) throws Exception {
@@ -106,11 +103,7 @@ final class Chain {
 
     private static Object callRaw(String url, String method, Object params) throws Exception {
         JSONObject request = new JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", method).put("params", params);
-        if (ManagedRpc.URL.equals(url)) {
-            JSONObject response = new JSONObject(ManagedRpc.send(request.toString()));
-            if (response.has("error")) throw new IOException("Managed RPC rejected " + method);
-            return response.get("result");
-        }
+        requireHttps(url);
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
         c.setInstanceFollowRedirects(false); c.setConnectTimeout(6000); c.setReadTimeout(12000);
         c.setRequestMethod("POST"); c.setDoOutput(true); c.setRequestProperty("Content-Type", "application/json");

@@ -10,6 +10,13 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
@@ -27,8 +34,27 @@ internal data class Review(
     val signature: String = "",
     val receiptTitle: String = "",
     val ataRent: String? = null,
-    val repair: Boolean = false
+    val repair: Boolean = false,
+    val canResend: Boolean = false
 )
+
+internal fun listingReceiptUpdates(initial: Review, readReceipt: () -> Review) = flow {
+    var current = initial
+    var interval = 2_000L
+    while (current.stage == Stage.Pending) {
+        try {
+            current = readReceipt()
+            interval = 2_000L
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            current = current.copy(message = "Couldn’t check mainnet. Retrying automatically.", canResend = false)
+            interval = (interval * 2).coerceAtMost(30_000L)
+        }
+        emit(current)
+        if (current.stage == Stage.Pending) delay(interval)
+    }
+}
 
 class ListingActivity : ComponentActivity() {
     private val worker = Executors.newSingleThreadExecutor()
@@ -47,6 +73,18 @@ class ListingActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
+            LaunchedEffect(screen.stage, screen.signature) {
+                val operator = listing ?: return@LaunchedEffect
+                if (screen.stage == Stage.Pending) {
+                    repeatOnLifecycle(Lifecycle.State.STARTED) {
+                        listingReceiptUpdates(screen) {
+                            synchronized(Listing.LOCK) { receipt(operator, operator.recover(false)) }
+                        }.flowOn(Dispatchers.IO).collect { result ->
+                            if (screen.stage == Stage.Pending) show(result)
+                        }
+                    }
+                }
+            }
             NpnTheme {
                 ListingScreen(screen, leaving, listing?.url.orEmpty(), listing?.payer.orEmpty(),
                     onBack = ::finish, onAction = ::action, onResend = { submit(true) })
@@ -56,7 +94,7 @@ class ListingActivity : ComponentActivity() {
             val settings = SettingsVault.load(getSharedPreferences("settings", 0))
             val info = JSONObject(File(filesDir, "operator-info.json").readText())
             check(info.getString("genesis") == OperatorKey.MAINNET)
-            listing = Listing(this, settings.getString("rpc"), info.getString("url"), settings.getString("peer"), info.getString("payer"))
+            listing = Listing(this, settings.getString("rpc"), info.getString("url"), info.optString("probeUrl", info.getString("url")), settings.getString("peer"), info.getString("payer"))
             val operator = requireNotNull(listing)
             val last = operator.journal.getString("last", "").orEmpty()
             if (intent.getBooleanExtra("receipt", false) && !operator.journal.contains("pending") && last.isNotEmpty())
@@ -74,7 +112,7 @@ class ListingActivity : ComponentActivity() {
             var quote = Review()
             try {
                 if (operator.journal.contains("pending")) {
-                    follow(operator, receipt(operator, "Checking submission"), autoCheck = true)
+                    show(savedReceipt(operator))
                     return@execute
                 }
                 if (leaving) {
@@ -110,19 +148,27 @@ class ListingActivity : ComponentActivity() {
                 show(quote)
             } catch (e: Exception) {
                 val pending = operator.journal.contains("pending")
-                show(quote.copy(stage = if (pending) Stage.Pending else Stage.Retry,
-                    message = if (pending) "Your previous submission needs confirmation." else (e as? IllegalStateException)?.message ?: "Couldn’t check mainnet. Try again."))
+                show(if (pending) savedReceipt(operator)
+                    else quote.copy(stage = Stage.Retry, message = (e as? IllegalStateException)?.message ?: "Couldn’t check mainnet. Try again."))
             }
         }
     }
 
-    private fun show(next: Review) = runOnUiThread { if (!isDestroyed && !isFinishing) screen = next }
+    private fun show(next: Review) = runOnUiThread {
+        if (!isDestroyed && !isFinishing) {
+            val wasChecking = screen.stage == Stage.Pending || screen.stage == Stage.Submitting
+            screen = next
+            if (wasChecking && next.stage == Stage.Done && next.signature.isNotEmpty() && !leaving) {
+                startService(Intent(this, OperatorService::class.java).setAction(OperatorService.RECHECK))
+            }
+        }
+    }
     private fun action() {
         when (screen.stage) {
             Stage.Ready -> approve()
             Stage.Fund -> fund.launch(Intent(this, OwnerActivity::class.java).putExtra("fund", true))
             Stage.Withdraw -> fund.launch(Intent(this, OwnerActivity::class.java).putExtra("neiro", true).putExtra("amount", sweep))
-            Stage.Pending -> submit(false)
+            Stage.Pending -> finish()
             Stage.Retry -> load()
             Stage.Done -> finish()
             else -> Unit
@@ -165,37 +211,33 @@ class ListingActivity : ComponentActivity() {
         }
         val message = when {
             pending && result.startsWith("Confirmed") -> "Solana confirmed your transaction. Waiting for finality."
-            pending -> "Your signed transaction is saved. You can return to your operator."
+            pending -> "Checking Solana mainnet automatically. You can return to your operator."
             result.startsWith("Listing transaction finalized") -> "Your listing transaction is final on Solana mainnet."
             result.startsWith("NEIRO fee account created") -> "Your operator can now receive NEIRO fees."
             result.startsWith("Removed from") -> "Solana finalized the closure of your listing."
             else -> result.substringBefore(" · ")
         }
         return Review(if (pending) Stage.Pending else if (complete) Stage.Done else Stage.Retry,
-            message = message, signature = sig.takeIf { it.matches(Regex("[1-9A-HJ-NP-Za-km-z]{64,88}")) }.orEmpty(), receiptTitle = title)
+            message = message, signature = sig.takeIf { it.matches(Regex("[1-9A-HJ-NP-Za-km-z]{64,88}")) }.orEmpty(), receiptTitle = title,
+            canResend = pending && result.startsWith("Awaiting submission or confirmation"))
     }
-    private fun follow(operator: Listing, initial: Review, autoCheck: Boolean) {
-        var next = initial
-        var checks = 0
-        while (next.stage == Stage.Pending && autoCheck && checks < 35 && !isDestroyed && !isFinishing) {
-            show(next.copy(stage = Stage.Submitting))
-            if (checks++ > 0) Thread.sleep(1800)
-            next = receipt(operator, operator.recover(false))
-        }
-        if (next.stage == Stage.Done && next.signature.isNotEmpty() && !leaving && !isDestroyed && !isFinishing)
-            runOnUiThread { if (!isDestroyed && !isFinishing) startService(Intent(this, OperatorService::class.java).setAction(OperatorService.RECHECK)) }
-        show(next)
+    private fun savedReceipt(operator: Listing): Review = synchronized(Listing.LOCK) {
+        receipt(operator, if (operator.journal.contains("pending")) "Checking submission"
+            else operator.journal.getString("last", "").orEmpty())
     }
     private fun submit(retry: Boolean, approved: Boolean = false) {
         val operator = listing ?: return
         screen = screen.copy(stage = Stage.Submitting, message = "Waiting for mainnet confirmation…")
         worker.execute {
             try {
-                val result = if (!approved) operator.recover(retry) else if (leaving) operator.closeRecord(refund, tokenRefund) else operator.publish(terms, maxDebit)
-                follow(operator, receipt(operator, result), autoCheck = true)
+                val next = synchronized(Listing.LOCK) {
+                    val result = if (!approved) operator.recover(retry) else if (leaving) operator.closeRecord(refund, tokenRefund) else operator.publish(terms, maxDebit)
+                    receipt(operator, result)
+                }
+                show(next)
             } catch (e: Exception) {
                 val pending = operator.journal.contains("pending")
-                show(if (pending) receipt(operator, "Checking submission").copy(message = "Connection interrupted. Check confirmation when you’re back online.")
+                show(if (pending) savedReceipt(operator)
                     else Review(Stage.Retry, message = (e as? IllegalStateException)?.message ?: "Couldn’t complete setup. Review the current costs again."))
             }
         }

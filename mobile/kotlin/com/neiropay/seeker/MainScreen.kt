@@ -1,5 +1,7 @@
 package com.neiropay.seeker
 
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -81,6 +83,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -106,7 +109,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
 
 internal enum class DiagStatus { Idle, Running, Pass, Fail }
 
@@ -115,6 +117,9 @@ internal data class DiagResult(
     val detail: String = "",
     val latencyMs: Long = -1L
 )
+
+internal data class CustomerFees(val mode: String, val margin: String, val fixed: String, val strict: Boolean)
+internal data class OperatorLimits(val cap: String, val rate: String)
 
 internal class MainScreenState {
     var selectedTab by mutableIntStateOf(0)
@@ -138,7 +143,7 @@ internal class MainScreenState {
     // Trust & RPC mode
     var isOfficialRelease by mutableStateOf(true)
     var isCustomPackage by mutableStateOf(false)
-    var savedRpcUrl by mutableStateOf(ManagedRpc.URL)
+    var savedRpcUrl by mutableStateOf("")
 
     // Metrics & Wallet
     var solBalance by mutableStateOf("—")
@@ -165,8 +170,55 @@ internal class MainScreenState {
     var strictFee by mutableStateOf(true)
     var capSol by mutableStateOf("0.0001")
     var rateLimit by mutableStateOf("10")
+    fun feeInputs() = CustomerFees(priceMode, marginPercent, fixedNeiro, strictFee)
+    fun limitInputs() = OperatorLimits(capSol, rateLimit)
+    var savedFees by mutableStateOf(feeInputs())
+    var savedLimits by mutableStateOf(limitInputs())
+
     var relayInput by mutableStateOf(Relay.DEFAULT_ORIGIN)
-    var rpcInput by mutableStateOf(ManagedRpc.URL)
+    var relayChoice by mutableStateOf(RelayChoice.Npn)
+    var appliedRelayChoice by mutableStateOf(RelayChoice.Npn)
+    var appliedRelayOrigin by mutableStateOf(Relay.DEFAULT_ORIGIN)
+    var reconnectCheckedRelay by mutableStateOf(false)
+    var customRelayDraft by mutableStateOf("")
+    var checkedCustomOrigin by mutableStateOf("")
+    var customSharedRoutes = true
+    var customRelayWallet = ""
+    var checkingRelay by mutableStateOf(false)
+    var relayCheckMessage by mutableStateOf("")
+    var relayCheckError by mutableStateOf(false)
+    var relayEdit = 0
+
+    fun selectRelay(choice: RelayChoice) {
+        if (choice != relayChoice) {
+            relayEdit++
+            reconnectCheckedRelay = false
+            checkingRelay = false
+            relayCheckMessage = ""
+            relayCheckError = false
+        }
+        relayChoice = choice
+        relayInput = when (choice) {
+            RelayChoice.Npn -> Relay.DEFAULT_ORIGIN
+            RelayChoice.Cloudflare -> approvedRelay
+            RelayChoice.Custom -> checkedCustomOrigin.takeIf { it == customRelayDraft.trim() }.orEmpty()
+        }
+    }
+
+    fun editCustomRelay(value: String) {
+        reconnectCheckedRelay = false
+        relayEdit++
+        checkingRelay = false
+        customRelayDraft = value
+        relayInput = checkedCustomOrigin.takeIf { it == value.trim() }.orEmpty()
+        relayCheckError = false
+        relayCheckMessage = ""
+    }
+
+    var unverifiedRelay by mutableStateOf("")
+    var hasPersonalSetup by mutableStateOf(false)
+    var approvedRelay by mutableStateOf("")
+    var rpcInput by mutableStateOf("")
     var customToml by mutableStateOf("")
 
     // Dialogs
@@ -180,6 +232,10 @@ internal class MainScreenState {
 
     // Diagnostics
     var diagRpc by mutableStateOf(DiagResult())
+    var feedProvider by mutableStateOf(PriceFeed.NPN)
+    var feedKey by mutableStateOf("")
+    var hasJupiterKey by mutableStateOf(false)
+    var keyResult by mutableStateOf(DiagResult())
     var diagPrice by mutableStateOf(DiagResult())
     var diagQuote by mutableStateOf(DiagResult())
     var diagDevice by mutableStateOf(DiagResult())
@@ -193,15 +249,13 @@ internal class MainScreenState {
 
     fun pricingBadge(): String {
         if (customToml.isNotBlank()) return "Custom"
-        return when (priceMode) {
+        return when (savedFees.mode) {
             "free" -> "Free"
-            "fixed" -> "${fixedNeiro.ifBlank { "1" }} NEIRO"
-            else -> "${marginPercent.ifBlank { "50" }}% markup"
+            "fixed" -> "${savedFees.fixed.ifBlank { "1" }} NEIRO"
+            else -> "${savedFees.margin.ifBlank { "50" }}% markup"
         }
     }
 
-    fun isBuiltInRpcSelected(): Boolean = rpcInput.trim() == ManagedRpc.URL
-    fun isSavedRpcBuiltIn(): Boolean = savedRpcUrl.trim() == ManagedRpc.URL
 }
 
 internal interface MainScreenCallbacks {
@@ -220,17 +274,25 @@ internal interface MainScreenCallbacks {
     fun onCopyActivePayer()
     fun onVerifyMainnet()
     fun onCheckRpc()
+    fun onSelectPriceFeed(provider: String)
+    fun onSaveJupiterKey()
+    fun onDeleteJupiterKey()
+    fun onVerifyJupiterKey()
     fun onCheckPrice()
     fun onTestFeeQuote()
     fun onTestDevice()
+    fun onRemovePersonalRelay()
+    fun onConfirmRelay()
+    fun onCancelRelay()
+    fun onVerifyRelay()
+    fun onOpenCloudflare()
     fun onOpenBatterySettings()
-    fun onCopyAiBrief()
     fun onOpenTomlEditor()
     fun onApplyToml(toml: String)
     fun onResetTomlToForm()
     fun onConfirmBunnyPreset()
-    fun onApplySettings()
-    fun onResetBuiltInRpc()
+    fun onSavePricing()
+    fun onSaveLimits()
     fun onTabSelected(index: Int)
     fun onRefreshActivity()
     fun onOpenTx(signature: String)
@@ -289,6 +351,44 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
     val density = LocalDensity.current
     val imeVisible = WindowInsets.ime.getBottom(density) > 0
     val settingsListState = rememberLazyListState()
+    val context = LocalContext.current
+    val updates = remember { AppUpdates(context.applicationContext) }
+    val updateScope = rememberCoroutineScope()
+    val installAccess = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
+    ) {
+        if (context.packageManager.canRequestPackageInstalls()) {
+            updateScope.launch { updates.install(context) }
+        } else {
+            updates.error = "Allow NPN Kora to install updates to continue."
+        }
+    }
+    val startUpdate: () -> Unit = {
+        if (context.packageManager.canRequestPackageInstalls()) {
+            updateScope.launch { updates.install(context) }
+        } else {
+            try {
+                installAccess.launch(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:${context.packageName}")))
+            } catch (_: android.content.ActivityNotFoundException) {
+                updates.error = "Open Android settings and allow NPN Kora to install updates."
+            }
+        }
+    }
+    if (updates.downloading) {
+        AlertDialog(onDismissRequest = {}, title = { Text("Updating NPN Kora") },
+            text = { Text("Downloading version ${updates.latest} · ${updates.percent}%") }, confirmButton = {})
+    }
+    LaunchedEffect(updates.error) {
+        if (updates.error.isNotEmpty()) snackbarHostState.showSnackbar(updates.error, duration = SnackbarDuration.Short)
+    }
+    LaunchedEffect(updates) {
+        updates.check(false)
+        if (updates.available) {
+            val response = snackbarHostState.showSnackbar("NPN Kora ${updates.latest} is available", "Update")
+            if (response == androidx.compose.material3.SnackbarResult.ActionPerformed) startUpdate()
+        }
+    }
 
     LaunchedEffect(state.snackbarNonce) {
         if (state.snackbarNonce > 0 && state.snackbarMessage.isNotBlank()) {
@@ -305,8 +405,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
             state.selectedTab = 3
             callbacks.onTabSelected(3)
             delay(80)
-            val targetIdx = if (state.customToml.isNotBlank()) 4 else 3
-            settingsListState.animateScrollToItem(targetIdx)
+            settingsListState.animateScrollToItem(1) // The RPC card follows Your listing.
         }
     }
 
@@ -433,6 +532,8 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                 else -> SettingsTab(
                     state = state,
                     callbacks = callbacks,
+                    updates = updates,
+                    startUpdate = startUpdate,
                     listState = settingsListState
                 )
             }
@@ -442,6 +543,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
     if (state.tomlEditorOpen) {
         TomlEditorDialog(
             initialDraft = state.tomlDraft,
+            running = state.isActive,
             onDismiss = { state.tomlEditorOpen = false },
             onApply = { updated ->
                 state.tomlEditorOpen = false
@@ -464,10 +566,10 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                     tint = MaterialTheme.colorScheme.primary
                 )
             },
-            title = { Text("Load Bunny operator template?") },
+            title = { Text("Review NPN preset?") },
             text = {
                 Text(
-                    "Loads the Bunny template (0.25 SOL cap, Jupiter pricing). Review before starting."
+                    "The NPN preset uses a 50% markup and caps sponsorship at 0.25 SOL per transaction."
                 )
             },
             dismissButton = {
@@ -562,8 +664,8 @@ private fun NodeTab(
             }
         }
 
-        // 2. Community Build Callout Card
-        AnimatedVisibility(visible = !state.isOfficialRelease && state.isSavedRpcBuiltIn()) {
+        // Provider setup
+        AnimatedVisibility(visible = state.savedRpcUrl.isBlank()) {
             Surface(
                 shape = RoundedCornerShape(24.dp),
                 color = npn.warningContainer,
@@ -585,12 +687,12 @@ private fun NodeTab(
                             modifier = Modifier.size(22.dp)
                         )
                         Text(
-                            text = "Community build RPC",
+                            text = "Connect to Solana",
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
                     Text(
-                        text = "Custom HTTPS mainnet RPC recommended.",
+                        text = "Add a Solana mainnet RPC from your provider to start your operator.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     FilledTonalButton(
@@ -1258,10 +1360,13 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
 private fun SettingsTab(
     state: MainScreenState,
     callbacks: MainScreenCallbacks,
-    listState: androidx.compose.foundation.lazy.LazyListState
+    listState: androidx.compose.foundation.lazy.LazyListState,
+    updates: AppUpdates,
+    startUpdate: () -> Unit
 ) {
     val npn = LocalNpnColors.current
     var showRpcUrl by remember { mutableStateOf(false) }
+    var keySheet by rememberSaveable { mutableStateOf<JupiterKeySheetMode?>(null) }
     val formEnabled = state.customToml.isBlank()
 
     LazyColumn(
@@ -1272,6 +1377,71 @@ private fun SettingsTab(
     ) {
         item(key = "network-listing") {
             NetworkListing(state, callbacks)
+        }
+
+        item(key = "network") {
+            ExpressiveSettingsGroup(
+                title = "Solana mainnet RPC",
+                icon = R.drawable.ms_dns,
+                iconBg = npn.withdrawWellBg,
+                iconFg = npn.withdrawWellFg
+            ) {
+                OutlinedTextField(
+                    value = state.rpcInput,
+                    onValueChange = { state.rpcInput = it; state.verifyMainnetResult = DiagResult() },
+                    label = { Text("Provider HTTPS URL") },
+                    supportingText = { Text("Choose a mainnet endpoint that supports account reads, simulation and sending transactions. Standard WebSockets speed up confirmation.") },
+                    placeholder = { Text("https://mainnet.example.com") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    visualTransformation = if (showRpcUrl) VisualTransformation.None else PasswordVisualTransformation(),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        autoCorrectEnabled = false
+                    ),
+                    trailingIcon = {
+                        IconButton(onClick = { showRpcUrl = !showRpcUrl }) {
+                            Icon(
+                                painter = painterResource(if (showRpcUrl) R.drawable.ms_visibility_off else R.drawable.ms_visibility),
+                                contentDescription = if (showRpcUrl) "Hide RPC URL" else "Show RPC URL"
+                            )
+                        }
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                val changed = state.rpcInput.trim() != state.savedRpcUrl
+                val verifying = state.verifyMainnetResult.status == DiagStatus.Running
+                SettingsButton(
+                    label = when {
+                        verifying -> "Checking mainnet…"
+                        changed && state.isActive -> "Save RPC & restart"
+                        changed -> "Verify and save RPC"
+                        else -> "Verify RPC"
+                    },
+                    primary = changed,
+                    enabled = state.rpcInput.isNotBlank() && !verifying,
+                    onClick = callbacks::onVerifyMainnet
+                )
+
+                if (state.verifyMainnetResult.detail.isNotBlank()) {
+                    DiagResultBanner(result = state.verifyMainnetResult)
+                }
+            }
+        }
+
+        item(key = "price-feed") {
+            ExpressiveSettingsGroup(title = "Price feed", icon = R.drawable.ms_bar_chart,
+                iconBg = npn.swapWellBg, iconFg = npn.swapWellFg) {
+                PriceFeedControls(state, callbacks, onOpenKey = { keySheet = it })
+            }
+        }
+
+        item(key = "public-relay") {
+            ExpressiveSettingsGroup(title = "Public relay", icon = R.drawable.ms_dns,
+                iconBg = npn.withdrawWellBg, iconFg = npn.withdrawWellFg) {
+                RelaySettings(state, callbacks)
+            }
         }
 
         // Optional Custom TOML active banner
@@ -1304,7 +1474,7 @@ private fun SettingsTab(
                             OutlinedButton(
                                 onClick = callbacks::onResetTomlToForm,
                                 shape = CircleShape
-                            ) { Text("Use form") }
+                            ) { Text(if (state.isActive) "Use form & restart" else "Use form") }
                         }
                     }
                 }
@@ -1398,6 +1568,14 @@ private fun SettingsTab(
                         }
                     }
                 }
+                if (formEnabled) {
+                    SettingsButton(
+                        label = if (state.isActive) "Save pricing & restart" else "Save pricing",
+                        primary = true,
+                        enabled = state.feeInputs() != state.savedFees,
+                        onClick = callbacks::onSavePricing
+                    )
+                }
             }
         }
 
@@ -1434,152 +1612,17 @@ private fun SettingsTab(
                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                     modifier = Modifier.fillMaxWidth()
                 )
-            }
-        }
-
-        // Card 3: Network
-        item(key = "network") {
-            val isCustomRpc = !state.isBuiltInRpcSelected()
-            ExpressiveSettingsGroup(
-                title = "Network",
-                icon = R.drawable.ms_dns,
-                iconBg = npn.withdrawWellBg,
-                iconFg = npn.withdrawWellFg,
-                badge = if (isCustomRpc) {
-                    {
-                        Surface(
-                            shape = CircleShape,
-                            color = MaterialTheme.colorScheme.secondaryContainer,
-                            contentColor = MaterialTheme.colorScheme.onSecondaryContainer
-                        ) {
-                            Text(
-                                text = "Custom",
-                                style = MaterialTheme.typography.labelMedium,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                            )
-                        }
-                    }
-                } else null
-            ) {
-                OutlinedTextField(
-                    value = state.relayInput,
-                    onValueChange = { state.relayInput = it },
-                    label = { Text("Relay URL") },
-                    placeholder = { Text("https://relay.neiropay.com") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrectEnabled = false
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = state.rpcInput,
-                    onValueChange = { state.rpcInput = it },
-                    label = { Text("RPC URL") },
-                    placeholder = { Text("https://mainnet.example.com") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    visualTransformation = if (showRpcUrl) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrectEnabled = false
-                    ),
-                    trailingIcon = {
-                        IconButton(onClick = { showRpcUrl = !showRpcUrl }) {
-                            Icon(
-                                painter = painterResource(if (showRpcUrl) R.drawable.ms_visibility_off else R.drawable.ms_visibility),
-                                contentDescription = if (showRpcUrl) "Hide RPC URL" else "Show RPC URL"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                if (state.isOfficialRelease && isCustomRpc) {
-                    AssistChip(
-                        onClick = callbacks::onResetBuiltInRpc,
-                        label = { Text("Reset to default") }
+                if (formEnabled) {
+                    SettingsButton(
+                        label = if (state.isActive) "Save limits & restart" else "Save limits",
+                        primary = true,
+                        enabled = state.limitInputs() != state.savedLimits,
+                        onClick = callbacks::onSaveLimits
                     )
-                }
-
-                if (!state.isOfficialRelease && state.isBuiltInRpcSelected()) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = npn.warningContainer,
-                        contentColor = npn.onWarningContainer
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(
-                                painter = painterResource(R.drawable.ms_warning),
-                                contentDescription = null,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Text(
-                                text = "Enter a custom HTTPS RPC if rejected.",
-                                style = MaterialTheme.typography.bodySmall
-                            )
-                        }
-                    }
-                }
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Price feed",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    Surface(
-                        shape = CircleShape,
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh
-                    ) {
-                        Text(
-                            text = "price.neiropay.app",
-                            style = MaterialTheme.typography.labelMedium.mono(),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                        )
-                    }
-                }
-
-                FilledTonalButton(
-                    onClick = callbacks::onVerifyMainnet,
-                    enabled = state.verifyMainnetResult.status != DiagStatus.Running,
-                    shape = CircleShape,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    if (state.verifyMainnetResult.status == DiagStatus.Running) {
-                        CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Verifying mainnet…")
-                    } else {
-                        Icon(
-                            painter = painterResource(R.drawable.ms_bolt),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Text("Verify RPC")
-                    }
-                }
-
-                if (state.verifyMainnetResult.detail.isNotBlank()) {
-                    DiagResultBanner(result = state.verifyMainnetResult)
                 }
             }
         }
 
-        // Card 4: Diagnostics
         item(key = "diagnostics") {
             ExpressiveSettingsGroup(
                 title = "Diagnostics",
@@ -1593,14 +1636,6 @@ private fun SettingsTab(
                     result = state.diagRpc,
                     enabled = state.operatorRunningForProbe && state.diagRpc.status != DiagStatus.Running,
                     onClick = callbacks::onCheckRpc
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
-                DiagnosticRow(
-                    title = "Check price",
-                    subtitle = "price.neiropay.app",
-                    result = state.diagPrice,
-                    enabled = state.diagPrice.status != DiagStatus.Running,
-                    onClick = callbacks::onCheckPrice
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
@@ -1621,6 +1656,28 @@ private fun SettingsTab(
             }
         }
 
+        item(key = "software-update") {
+            val scope = rememberCoroutineScope()
+            ExpressiveSettingsGroup("Software updates", R.drawable.ms_arrow_downward,
+                MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer) {
+                Text("NPN Kora ${BuildConfig.VERSION_NAME} · Kora ${BuildConfig.KORA_VERSION}")
+                when {
+                    !updates.official -> Text("Update through the person who signed this build.")
+                    else -> {
+                        if (updates.error.isNotEmpty()) Text(updates.error)
+                        if (updates.available) {
+                            Button(enabled = !updates.downloading, onClick = startUpdate) { Text("Update to ${updates.latest}") }
+                        } else {
+                            if (updates.latest.isNotEmpty() && updates.error.isEmpty()) Text("You’re up to date.")
+                            TextButton(enabled = !updates.checking, onClick = { scope.launch { updates.check(true) } }) {
+                                Text(if (updates.checking) "Checking…" else "Check for updates")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Card 5: Advanced
         item(key = "advanced") {
             ExpressiveSettingsGroup(
@@ -1637,13 +1694,6 @@ private fun SettingsTab(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
-                    title = "Copy AI brief",
-                    subtitle = "Policy prompt",
-                    icon = R.drawable.ms_content_copy,
-                    onClick = callbacks::onCopyAiBrief
-                )
-                HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
-                SettingsActionRow(
                     title = "Edit TOML",
                     subtitle = if (formEnabled) "Raw config" else "Custom active",
                     icon = R.drawable.ms_code,
@@ -1651,7 +1701,7 @@ private fun SettingsTab(
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
-                    title = "Bunny preset",
+                    title = "NPN preset",
                     subtitle = "0.25 SOL cap",
                     icon = R.drawable.ms_receipt_long,
                     onClick = { state.bunnyConfirmOpen = true }
@@ -1659,23 +1709,18 @@ private fun SettingsTab(
             }
         }
 
-        // Primary CTA: Apply & restart
-        item(key = "apply-cta") {
-            Button(
-                onClick = callbacks::onApplySettings,
-                shape = CircleShape,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .heightIn(min = 54.dp)
-            ) {
-                Text(
-                    text = if (state.isActive) "Apply & restart" else "Apply settings",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-            }
-            Spacer(Modifier.height(12.dp))
-        }
+    }
+
+    keySheet?.let { mode ->
+        JupiterKeySheet(state, callbacks, mode, onDismiss = { keySheet = null })
+    }
+}
+
+@Composable
+private fun SettingsButton(label: String, primary: Boolean, enabled: Boolean, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+        if (primary) Button(onClick = onClick, enabled = enabled) { Text(label) }
+        else OutlinedButton(onClick = onClick, enabled = enabled) { Text(label) }
     }
 }
 
@@ -1928,6 +1973,7 @@ private fun SettingsActionRow(
 @Composable
 private fun TomlEditorDialog(
     initialDraft: String,
+    running: Boolean,
     onDismiss: () -> Unit,
     onApply: (String) -> Unit,
     onResetToForm: () -> Unit
@@ -1956,12 +2002,12 @@ private fun TomlEditorDialog(
         },
         dismissButton = {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onResetToForm) { Text("Use form") }
+                TextButton(onClick = onResetToForm) { Text(if (running) "Use form & restart" else "Use form") }
                 TextButton(onClick = onDismiss) { Text("Cancel") }
             }
         },
         confirmButton = {
-            Button(onClick = { onApply(draft) }) { Text("Use TOML") }
+            Button(onClick = { onApply(draft) }, enabled = draft.isNotBlank()) { Text(if (running) "Save & restart" else "Save TOML") }
         }
     )
 }

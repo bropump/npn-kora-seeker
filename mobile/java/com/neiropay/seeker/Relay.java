@@ -17,6 +17,7 @@ final class Relay implements AutoCloseable {
     static final Set<String> METHODS = Set.of("liveness", "getVersion", "getConfig", "getBlockhash", "getPayerSigner", "getSupportedTokens", "estimateTransactionFee", "signTransaction", "signAndSendTransaction");
     private static final Set<String> FAST_METHODS = Set.of("liveness", "getVersion", "getConfig", "getPayerSigner", "getSupportedTokens");
     final String origin, payer, token;
+    final Callable<Object> readListing;
     final boolean sharedRoutes;
     final int koraPort;
     final Runnable onNetworkReady;
@@ -45,6 +46,7 @@ final class Relay implements AutoCloseable {
     }
 
     final OperatorKey key;
+    final RelayIdentity identity;
     final Status status;
     final Thread thread;
     final ConnectivityManager network;
@@ -87,7 +89,9 @@ final class Relay implements AutoCloseable {
             throw new IllegalArgumentException("Enter an HTTPS relay origin without a path or credentials.");
         return "https://" + u.getHost().toLowerCase(java.util.Locale.ROOT) + (u.getPort() < 0 || u.getPort() == 443 ? "" : ":" + u.getPort());
     }
-    Relay(Context context, String origin, OperatorKey key, String token, int koraPort, boolean payments, boolean sharedRoutes, Status status, Runnable onNetworkReady, MembershipCheck membershipCheck) {
+    Relay(Context context, String origin, OperatorKey key, RelayIdentity identity, String token, int koraPort, boolean payments, boolean sharedRoutes, Status status, Runnable onNetworkReady, MembershipCheck membershipCheck, Callable<Object> readListing) {
+        this.identity = identity;
+        this.readListing = readListing;
         this.membershipCheck = membershipCheck;
         this.sharedRoutes = sharedRoutes; this.payments = payments; this.origin = origin; this.key = key; this.token = token; this.koraPort = koraPort; this.status = status; this.onNetworkReady = onNetworkReady; this.payer = MainActivity.base58(key.address); this.earnings = Earnings.get(context);
         network = context.getSystemService(ConnectivityManager.class); network.registerDefaultNetworkCallback(networkChange);
@@ -110,10 +114,12 @@ final class Relay implements AutoCloseable {
         while (!stopped) {
             synchronized (reconnectLock) { wakeReconnect = false; }
             CountDownLatch ended = new CountDownLatch(1);
+            String retryStatus = "Reconnecting";
+            final java.util.concurrent.atomic.AtomicBoolean answered = new java.util.concurrent.atomic.AtomicBoolean();
             final java.util.concurrent.atomic.AtomicBoolean authenticated = new java.util.concurrent.atomic.AtomicBoolean();
             final java.util.concurrent.atomic.AtomicLong lastPong = new java.util.concurrent.atomic.AtomicLong(android.os.SystemClock.elapsedRealtime());
             try {
-                WebSocket ws = new WebSocketFactory().setConnectionTimeout(8000).createSocket("wss" + origin.substring(5) + "/connect" + ((sharedRoutes || origin.equals(DEFAULT_ORIGIN)) ? "/" + payer : ""));
+                WebSocket ws = new WebSocketFactory().setConnectionTimeout(8000).createSocket("wss" + origin.substring(5) + "/connect" + (identity != null ? "/n/" + identity.id : (sharedRoutes || origin.equals(DEFAULT_ORIGIN)) ? "/" + payer : ""));
                 current = ws; ws.setPingInterval(15000).setFrameQueueSize(20).setMaxPayloadSize(65536);
                 ws.addListener(new WebSocketAdapter() {
                     public void onPongFrame(WebSocket w, WebSocketFrame f) { lastPong.set(android.os.SystemClock.elapsedRealtime()); }
@@ -122,17 +128,21 @@ final class Relay implements AutoCloseable {
                         try {
                             if (stopped || w != current || text.length() > 65536) throw new IllegalStateException();
                             JSONObject m = new JSONObject(text); String type = m.getString("type");
-                            if (type.equals("challenge") && !authenticated.get()) {
+                            if (type.equals("challenge") && answered.compareAndSet(false, true)) {
                                 String n = m.getString("nonce"); if (!n.matches("[A-Za-z0-9_-]{43}")) throw new IllegalArgumentException();
-                                byte[] msg = ("\0NeiroPayRelay/1\n" + origin + "\n" + payer + "\n" + n).getBytes(StandardCharsets.UTF_8); msg[0] = (byte) 255;
-                                String sig = Base64.encodeToString(key.sign(msg), Base64.NO_WRAP);
-                                w.sendText(new JSONObject().put("type", "auth").put("payments", payments).put("payer", payer).put("signature", sig).toString());
-                            } else if (type.equals("ready") && !authenticated.get()) {
+                                if (identity != null) {
+                                    w.sendText(identity.authenticate(origin,key,n,payments).toString());
+                                } else {
+                                    byte[] msg = ("\0NeiroPayRelay/1\n" + origin + "\n" + payer + "\n" + n).getBytes(StandardCharsets.UTF_8); msg[0] = (byte) 255;
+                                    String sig = Base64.encodeToString(key.sign(msg), Base64.NO_WRAP);
+                                    w.sendText(new JSONObject().put("type", "auth").put("payments", payments).put("payer", payer).put("signature", sig).toString());
+                                }
+                            } else if (type.equals("ready") && answered.get() && !authenticated.get()) {
                                 authenticated.set(true); status.update("Connected");
                             } else if (type.equals("request") && authenticated.get()) {
                                 String ticket = m.getString("ticket"); JSONObject body = m.getJSONObject("body");
                                 String method = body.optString("method");
-                                if (!ticket.matches("[a-f0-9-]{36}") || !METHODS.contains(method)) throw new IllegalArgumentException();
+                                if (!ticket.matches("[a-f0-9-]{36}") || (!METHODS.contains(method) && !method.equals("npnReadListing"))) throw new IllegalArgumentException();
                                 boolean fast = FAST_METHODS.contains(method);
                                 Semaphore poolSlots = fast ? fastSlots : signSlots;
                                 ExecutorService pool = fast ? fastCalls : signCalls;
@@ -154,7 +164,9 @@ final class Relay implements AutoCloseable {
                                             if ((method.startsWith("sign") || method.equals("estimateTransactionFee")) &&
                                                 (!membershipCheck.allows(Relay.this) || stopped || current != w))
                                                 throw new IllegalStateException();
-                                            reply = koraPort > 0
+                                            reply = method.equals("npnReadListing")
+                                                ? new JSONObject().put("jsonrpc","2.0").put("id",body.get("id")).put("result",readListing.call())
+                                                : koraPort > 0
                                                 ? Rpc.forwardDirect(koraPort, body, token, 100000)
                                                 : Rpc.forward(body, token, 100000);
                                             // Upstream transport errors can include the provider URL. Only return the error code publicly.
@@ -213,9 +225,12 @@ final class Relay implements AutoCloseable {
                     long now = android.os.SystemClock.elapsedRealtime();
                     if ((!authenticated.get() && now > authDeadline) || now - lastPong.get() > 50000) { dropSocket(); break; }
                 }
+            } catch (OpeningHandshakeException e) {
+                int code = e.getStatusLine().getStatusCode();
+                if (identity != null && (code == 403 || code == 404 || code == 409)) retryStatus = "Verify relay";
             } catch (Exception ignored) {} finally { WebSocket w = current; current = null; if (w != null) w.disconnect(); }
             if (!stopped) {
-                status.update("Reconnecting"); if (authenticated.get()) delay = 1;
+                status.update(retryStatus); if (authenticated.get()) delay = 1;
                 long baseMs = 1000L * delay;
                 long sleepMs = Math.max(250L, Math.round(baseMs * (0.75 + ThreadLocalRandom.current().nextDouble() * 0.5)));
                 long deadline = android.os.SystemClock.elapsedRealtime() + sleepMs;

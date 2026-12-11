@@ -42,7 +42,7 @@ index b54a18c..6bd2624 100644
          rpc_client: &RpcClient,
          config: &Config,
 diff --git a/crates/lib/src/fee/fee.rs b/crates/lib/src/fee/fee.rs
-index 8a50bc1..896ffba 100644
+index 0ec4efc..1c0afae 100644
 --- a/crates/lib/src/fee/fee.rs
 +++ b/crates/lib/src/fee/fee.rs
 @@ -167,10 +167,14 @@ impl FeeConfigUtil {
@@ -409,7 +409,7 @@ index f36ce27..a073580 100644
      let (signed_transaction, _, lighthouse_assertion_added) = resolved_transaction
          .sign_transaction(config, &signer, rpc_client, false, request.user_id.as_deref())
 diff --git a/crates/lib/src/rpc_server/server.rs b/crates/lib/src/rpc_server/server.rs
-index 101a05c..d7540d0 100644
+index 8bf0b03..c60364b 100644
 --- a/crates/lib/src/rpc_server/server.rs
 +++ b/crates/lib/src/rpc_server/server.rs
 @@ -42,6 +42,7 @@ use tower::{
@@ -611,11 +611,11 @@ index 13c01c9..2942b1d 100644
  }
  
 diff --git a/crates/lib/src/token/token/payment.rs b/crates/lib/src/token/token/payment.rs
-index 060db46..be43e8d 100644
+index 8d11012..a97ffd7 100644
 --- a/crates/lib/src/token/token/payment.rs
 +++ b/crates/lib/src/token/token/payment.rs
-@@ -252,11 +252,59 @@ impl TokenUtil {
-             .unwrap_or_else(|| transaction_resolved.all_instructions().to_vec());
+@@ -305,11 +305,59 @@ impl TokenUtil {
+         let mut vetted_transfers = Self::vetted_token_transfers(config, transaction_resolved)?;
          let mut transfers = Vec::new();
  
 -        for instruction in transaction_resolved
@@ -677,7 +677,7 @@ index 060db46..be43e8d 100644
              if let ParsedSPLInstructionData::SplTokenTransfer {
                  source_address,
                  destination_address,
-@@ -267,28 +315,14 @@ impl TokenUtil {
+@@ -320,28 +368,14 @@ impl TokenUtil {
                  multisig_signers,
              } = instruction
              {
@@ -979,7 +979,7 @@ index fa99e1c..717b106 100644
              RespondAfter::Sent => {
                  let signature = rpc_client
 diff --git a/crates/lib/src/validator/config_validator/transactions.rs b/crates/lib/src/validator/config_validator/transactions.rs
-index bf73f58..c5c87a5 100644
+index 2d6c54e..1b162e0 100644
 --- a/crates/lib/src/validator/config_validator/transactions.rs
 +++ b/crates/lib/src/validator/config_validator/transactions.rs
 @@ -54,6 +54,7 @@ impl ConfigValidator {

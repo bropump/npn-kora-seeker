@@ -1,5 +1,5 @@
 mod activity;
-mod managed_rpc;
+mod rpc_cache;
 mod swap;
 mod listing;
 mod withdraw;
@@ -122,28 +122,16 @@ async fn serve(lifecycle: Lifecycle, config_text: String, wallet: wallet::Wallet
     let rpc_config = solana_rpc_client::rpc_client::RpcClientConfig::with_commitment(
         solana_commitment_config::CommitmentConfig::confirmed(),
     );
-    let rpc = if rpc_url == managed_rpc::URL {
-        Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_sender(
-            managed_rpc::CachingRpcSender::new(managed_rpc::ManagedRpc::new()),
-            rpc_config,
-        ))
-    } else {
-        Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_sender(
-            managed_rpc::CachingRpcSender::new(
-                solana_rpc_client::http_sender::HttpSender::new_with_timeout(
-                    rpc_url.clone(),
-                    std::time::Duration::from_secs(90),
-                ),
-            ),
-            rpc_config,
-        ))
-    };
+    let sender = solana_rpc_client::http_sender::HttpSender::new_with_timeout(
+        rpc_url,
+        std::time::Duration::from_secs(90),
+    );
+    let rpc = Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_sender(
+        rpc_cache::CachingRpcSender::new(sender),
+        rpc_config,
+    ));
     anyhow::ensure!(
-        rpc.get_genesis_hash().await.map_err(|e| if rpc_url == managed_rpc::URL {
-            anyhow!("Cannot verify managed RPC: {e}")
-        } else {
-            anyhow!("Cannot verify Solana RPC network")
-        })?.to_string() == genesis,
+        rpc.get_genesis_hash().await.map_err(|_| anyhow!("Cannot verify Solana RPC network"))?.to_string() == genesis,
         "RPC network changed"
     );
     let record_program = Pubkey::from_str("recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5")?;

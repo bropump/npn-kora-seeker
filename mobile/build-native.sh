@@ -29,15 +29,14 @@ export CARGO_PROFILE_RELEASE_CODEGEN_UNITS="${CARGO_PROFILE_RELEASE_CODEGEN_UNIT
 export CARGO_PROFILE_RELEASE_DEBUG=0
 export CARGO_PROFILE_RELEASE_STRIP=symbols
 
-if [ ! -d "../kora/crates/lib" ]; then
-  if [ -d "../../kora/crates/lib" ]; then
-    ln -sfn "../kora" "../kora"
-  else
-    echo "Error: patched kora checkout missing at $(cd .. && pwd)/kora. Run scripts/build-apk.sh or see README.md." >&2
-    exit 1
-  fi
-fi
+"../scripts/build-apk.sh" --prepare-kora
 
 jobs="${CARGO_BUILD_JOBS:-$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 6)}"
 cd native
 cargo +stable build -j "$jobs" --release --locked --target aarch64-linux-android
+native=target/aarch64-linux-android/release/libneiro_seeker.so
+{
+  git -C ../../kora rev-parse HEAD
+  shasum -a 256 "$native" | cut -d' ' -f1
+} > "$native.receipt.tmp"
+mv "$native.receipt.tmp" "$native.receipt"
