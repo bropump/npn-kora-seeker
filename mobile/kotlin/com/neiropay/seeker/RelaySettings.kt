@@ -26,6 +26,17 @@ internal enum class RelayChoice(val label: String, val description: String) {
 @Composable
 internal fun RelaySettings(state: MainScreenState, callbacks: MainScreenCallbacks) {
     var confirmRemove by rememberSaveable { mutableStateOf(false) }
+    var upgradeOrigin by rememberSaveable { mutableStateOf("") }
+    if (upgradeOrigin.isNotEmpty() && upgradeOrigin == state.approvedRelay && state.relayChoice == RelayChoice.Cloudflare) {
+        val host = android.net.Uri.parse(upgradeOrigin).host.orEmpty()
+        AlertDialog(
+            onDismissRequest = { upgradeOrigin = "" },
+            title = { Text("Upgrade this Worker") },
+            text = { Text("Open $host in your Cloudflare account. In Edit code, replace the Worker source with the copied update and tap Deploy. Keep the existing bindings.\n\nThen use the originally paired wallet in NPN Kora. Tap Verify relay, Use relay, and Start. Once connected, you can switch wallets.") },
+            dismissButton = { TextButton(onClick = { upgradeOrigin = "" }) { Text("Cancel") } },
+            confirmButton = { TextButton(onClick = { upgradeOrigin = ""; callbacks.onOpenWorkerUpgrade() }) { Text("Copy code and open Cloudflare") } }
+        )
+    }
     if (confirmRemove) AlertDialog(
         onDismissRequest = { confirmRemove = false },
         title = { Text("Remove personal relay?") },
@@ -93,11 +104,16 @@ internal fun RelaySettings(state: MainScreenState, callbacks: MainScreenCallback
             style = MaterialTheme.typography.bodyMedium,
             color = if (state.relayCheckError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurface)
     }
-    val serving = state.listingUrl.takeIf { state.operatorRunningForProbe }?.let { android.net.Uri.parse(it).authority }
-    if (!serving.isNullOrEmpty()) {
-        val changing = state.relayInput.isNotEmpty() && android.net.Uri.parse(state.relayInput).authority != serving
-        Text(if (changing) "Currently using $serving" else "Running on $serving",
-            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    if (state.relayChoice == RelayChoice.Cloudflare && state.approvedRelay.isNotEmpty() &&
+        state.legacyPersonalOrigin == state.approvedRelay) {
+        OutlinedButton(onClick = { upgradeOrigin = state.approvedRelay }) { Text("Upgrade existing Worker") }
+    }
+    if (state.operatorRunningForProbe) {
+        val host = android.net.Uri.parse(state.appliedRelayOrigin).host
+        if (!host.isNullOrEmpty()) {
+            Text(if (state.relayConnected) "Connected to $host" else "Waiting for a connection to $host",
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
     }
     val changed = state.appliedRelayChoice != state.relayChoice || state.appliedRelayOrigin != state.relayInput || state.reconnectCheckedRelay
     if (changed) {

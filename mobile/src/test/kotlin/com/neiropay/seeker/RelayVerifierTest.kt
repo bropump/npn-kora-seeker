@@ -7,6 +7,13 @@ class RelayVerifierTest {
     private val payer = "11111111111111111111111111111111"
     private val base = "https://relay.example.org"
 
+    @Test fun onlyARecognizedLegacyResponseOffersAnUpgrade() {
+        val old = org.json.JSONObject().put("error", "Unknown route")
+        assertTrue(RelayVerifier.legacyWorkerReply(404, old))
+        assertFalse(RelayVerifier.legacyWorkerReply(503, old))
+        assertFalse(RelayVerifier.legacyWorkerReply(404, org.json.JSONObject().put("error", "Unknown node")))
+    }
+
     @Test fun acceptsBaseAndOperatorUrls() {
         for (url in listOf(base, "relay.example.org", "$base/", "$base/$payer", "$base/kora/$payer"))
             assertEquals(base, RelayVerifier.origin(url, payer))

@@ -64,6 +64,8 @@ internal class AppUpdates(context: Context) {
                     connection.connectTimeout = 8000
                     connection.readTimeout = 8000
                     connection.instanceFollowRedirects = false
+                    connection.useCaches = false
+                    if (force) connection.setRequestProperty("Cache-Control", "no-cache")
                     connection.setRequestProperty("Accept", "application/vnd.github+json")
                     check(connection.responseCode == 200)
                     val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })

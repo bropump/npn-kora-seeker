@@ -1,4 +1,4 @@
-NPN Kora 0.28.2 · Neiro Payment Network · Solana mainnet
+NPN Kora 0.28.3 · Neiro Payment Network · Solana mainnet
 
 Start and fund
 In Settings, add your Solana provider’s HTTPS mainnet URL. Tap Start on the Node tab. On its first start, Kora creates a local wallet with 12 recovery words unless you already selected a wallet. Its public URL activates after Solana finalizes the listing. Open Wallet → Fund SOL, enter an amount and tap Confirm funding. Choose your personal account in the wallet app and approve the transfer there. You can also send funds to the operator’s deposit address or scan its QR code.

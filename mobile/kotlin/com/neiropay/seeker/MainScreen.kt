@@ -182,6 +182,7 @@ internal class MainScreenState {
     var appliedRelayChoice by mutableStateOf(RelayChoice.Npn)
     var appliedRelayOrigin by mutableStateOf(Relay.DEFAULT_ORIGIN)
     var reconnectCheckedRelay by mutableStateOf(false)
+    var relayConnected by mutableStateOf(false)
     var customRelayDraft by mutableStateOf("")
     var checkedCustomOrigin by mutableStateOf("")
     var customSharedRoutes = true
@@ -189,6 +190,7 @@ internal class MainScreenState {
     var checkingRelay by mutableStateOf(false)
     var relayCheckMessage by mutableStateOf("")
     var relayCheckError by mutableStateOf(false)
+    var legacyPersonalOrigin by mutableStateOf("")
     var relayEdit = 0
 
     fun selectRelay(choice: RelayChoice) {
@@ -288,6 +290,7 @@ internal interface MainScreenCallbacks {
     fun onConfirmRelay()
     fun onCancelRelay()
     fun onVerifyRelay()
+    fun onOpenWorkerUpgrade()
     fun onOpenCloudflare()
     fun onOpenBatterySettings()
     fun onOpenTomlEditor()
@@ -1678,7 +1681,10 @@ private fun SettingsTab(
                         if (updates.available) {
                             Button(enabled = !updates.downloading, onClick = startUpdate) { Text("Update to ${updates.latest}") }
                         } else {
-                            if (updates.latest.isNotEmpty() && updates.error.isEmpty()) Text("You’re up to date.")
+                            if (updates.latest.isNotEmpty() && updates.error.isEmpty() && !updates.checking) {
+                                Text(if (updates.latest == BuildConfig.VERSION_NAME) "You’re up to date."
+                                    else "Latest published version: ${updates.latest}. This device has ${BuildConfig.VERSION_NAME}.")
+                            }
                             TextButton(enabled = !updates.checking, onClick = { scope.launch { updates.check(true) } }) {
                                 Text(if (updates.checking) "Checking…" else "Check for updates")
                             }

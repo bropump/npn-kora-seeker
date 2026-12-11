@@ -25,6 +25,14 @@ final class RelayVerifier {
         Result(boolean shared, Route route, boolean nodeRoute) { this.shared = shared; this.route = route; this.nodeRoute = nodeRoute; }
     }
 
+    static final class LegacyWorker extends IOException {
+        LegacyWorker() { super("This Worker uses the original wallet URL. Upgrade it to keep this hostname across wallet changes."); }
+    }
+
+    static boolean legacyWorkerReply(int status, JSONObject body) {
+        return status == 404 && "Unknown route".equals(body.opt("error"));
+    }
+
     static final class Failure extends IOException {
         Failure(String message) { super(message); }
     }
@@ -63,6 +71,17 @@ final class RelayVerifier {
         try {
             http.setConnectTimeout(6000); http.setReadTimeout(6000); http.setInstanceFollowRedirects(false); http.setUseCaches(false);
             int status = http.getResponseCode();
+            if (status == 404) {
+                try (InputStream in = http.getErrorStream()) {
+                    if (in == null) return 0;
+                    byte[] bytes = in.readNBytes(4097);
+                    if (bytes.length > 4096) return 0;
+                    try {
+                        if (legacyWorkerReply(status, new JSONObject(new String(bytes, StandardCharsets.UTF_8)))) throw new LegacyWorker();
+                    } catch (org.json.JSONException malformed) { return 0; }
+                    return 0;
+                }
+            }
             if (status != 200 && status != 409) { nodeMetadata(status, "", "", "", node, payer); return 0; }
             try (InputStream in = status == 200 ? http.getInputStream() : http.getErrorStream()) {
                 if (in == null) return 0;
@@ -78,7 +97,12 @@ final class RelayVerifier {
     }
 
     static Result check(String origin, String payer, String node, boolean allowLegacy) throws Exception {
-        int status = nodeStatus(origin, node, payer);
+        int status;
+        try { status = nodeStatus(origin, node, payer); }
+        catch (LegacyWorker legacy) {
+            if (!allowLegacy) throw legacy;
+            status = 0;
+        }
         if (status != 0) {
             challenge(origin, "/connect/n/" + node);
             if (status == 409 || payer.isEmpty()) return new Result(true, Route.READY, true);

@@ -81,7 +81,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             checkedNodeOrigin = origin;
             checkedNodeMode = true;
             checkedNodeId = node;
-            uiState.setReconnectCheckedRelay(!savedNodeRoutes());
+            uiState.setReconnectCheckedRelay(!configuredNodeRoutes());
             getSharedPreferences("cloudflare-claim", MODE_PRIVATE).edit().clear().commit();
             uiState.setHasPersonalSetup(false);
             note("Cloudflare relay linked. Select Use relay to switch.");
@@ -100,6 +100,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         } catch (Exception unreadable) {
             return saved.optBoolean(RelayIdentity.NODE_ROUTES, true);
         }
+    }
+
+    private boolean configuredNodeRoutes() {
+        return saved.has(RelayIdentity.NODE_ROUTES) ? saved.optBoolean(RelayIdentity.NODE_ROUTES) : savedNodeRoutes();
     }
 
     private String relayNode() throws Exception {
@@ -253,6 +257,16 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 } catch (Exception e) { note("Could not restore the relay selection."); }
             }
             @Override public void onVerifyRelay() { verifyRelay(); }
+            @Override public void onOpenWorkerUpgrade() {
+                String origin = uiState.getApprovedRelay();
+                if (uiState.getRelayChoice() != RelayChoice.Cloudflare || !PersonalTunnel.isOrigin(origin)
+                        || !origin.equals(uiState.getLegacyPersonalOrigin()) || !PhoneRelay.permitted(MainActivity.this, origin)) return;
+                try (java.io.InputStream input = getAssets().open("cloudflare/personal-worker.mjs")) {
+                    String script = new String(input.readAllBytes(), StandardCharsets.UTF_8);
+                    getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("NPN personal Worker code", script));
+                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://dash.cloudflare.com/?to=/:account/workers-and-pages")));
+                } catch (Exception e) { note("Couldn’t open the Worker update. Try again."); }
+            }
             @Override public void onOpenCloudflare() {
                 if (removingRelay) return;
                 io.execute(() -> {
@@ -527,6 +541,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         final boolean allowLegacy = !wallet.isEmpty() && !savedNodeRoutes()
                 && origin.equals(Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN)));
         checkedNodeOrigin = "";
+        uiState.setLegacyPersonalOrigin("");
         uiState.setCheckingRelay(true);
         if (choice == RelayChoice.Custom) {
             uiState.setRelayInput("");
@@ -545,10 +560,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         uiState.setRelayCheckMessage("The operator wallet changed. Verify again.");
                         return;
                     }
+                    if (choice == RelayChoice.Cloudflare && !result.nodeRoute) uiState.setLegacyPersonalOrigin(origin);
                     checkedNodeOrigin = origin;
                     checkedNodeMode = result.nodeRoute;
                     checkedNodeId = node;
-                    uiState.setReconnectCheckedRelay(saved.has(PhoneRelay.PREVIOUS_WORKER) || result.nodeRoute != savedNodeRoutes());
+                    uiState.setReconnectCheckedRelay(saved.has(PhoneRelay.PREVIOUS_WORKER) || result.nodeRoute != configuredNodeRoutes());
                     if (choice == RelayChoice.Custom) {
                         uiState.setCustomRelayDraft(origin);
                         uiState.setCheckedCustomOrigin(origin);
@@ -570,7 +586,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     if (isDestroyed() || edit != uiState.getRelayEdit()) return;
                     uiState.setCheckingRelay(false);
                     uiState.setRelayCheckError(true);
-                    uiState.setRelayCheckMessage(e instanceof RelayVerifier.Failure ? e.getMessage()
+                    if (choice == RelayChoice.Cloudflare && e instanceof RelayVerifier.LegacyWorker) uiState.setLegacyPersonalOrigin(origin);
+                    uiState.setRelayCheckMessage(e instanceof RelayVerifier.Failure || e instanceof RelayVerifier.LegacyWorker ? e.getMessage()
                             : "Couldn’t reach the relay. Check the address and your connection.");
                 });
             }
@@ -1357,6 +1374,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         uiState.setStartEnabled(!active && !starting);
                         uiState.setStopEnabled(active && !stopping);
                         uiState.setOperatorRunningForProbe(ok);
+                        uiState.setRelayConnected(ok && connected);
                     });
                 });
             }
