@@ -49,7 +49,7 @@ final class WalletCatalog {
     private static KeyStore store() throws Exception {
         KeyStore store = KeyStore.getInstance("AndroidKeyStore"); store.load(null); return store;
     }
-    private JSONObject lastOperator() throws Exception {
+    JSONObject lastOperator() throws Exception {
         try { return read(new AtomicFile(new File(app.getFilesDir(), "operator-info.json"))); }
         catch (FileNotFoundException absent) { return new JSONObject(); }
     }

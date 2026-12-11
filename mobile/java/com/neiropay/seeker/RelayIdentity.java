@@ -13,6 +13,7 @@ import org.json.JSONObject;
 final class RelayIdentity {
     static final String NODE_ROUTES = "relayNodeRoutes";
     static final String NODE = "relayNode";
+    static final String LEGACY_PAYER = "legacyRelayPayer";
     private static volatile RelayIdentity cached;
     private final HardwareEd25519 key;
     final String id;
@@ -63,6 +64,15 @@ final class RelayIdentity {
         } catch (IllegalArgumentException malformed) {
             return false;
         }
+    }
+
+    // A wallet-based listing belongs to its original payer. Other wallets use this installation's route.
+    static String legacyPayer(JSONObject settings, JSONObject previous, String active) {
+        if (preferNode(settings.has(NODE_ROUTES), settings.optBoolean(NODE_ROUTES),
+                previous.optString("url"), previous.optString("payer"))) return "";
+        String owner = settings.optString(LEGACY_PAYER);
+        if (!owner.isEmpty()) return owner;
+        return previous.optString("payer", active);
     }
 
     private static final String WRONG = "Saved relay identity does not match this installation. Review your relay settings.";

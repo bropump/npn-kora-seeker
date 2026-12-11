@@ -124,6 +124,8 @@ internal data class OperatorLimits(val cap: String, val rate: String)
 internal class MainScreenState {
     var selectedTab by mutableIntStateOf(0)
     var focusRpcNonce by mutableIntStateOf(0)
+    var focusRelayNonce by mutableIntStateOf(0)
+    var relayNeedsSetup by mutableStateOf(false)
     var snackbarMessage by mutableStateOf("")
     var snackbarNonce by mutableIntStateOf(0)
 
@@ -410,6 +412,14 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
         }
     }
 
+    LaunchedEffect(state.focusRelayNonce) {
+        if (state.focusRelayNonce > 0) {
+            state.selectedTab = 3
+            callbacks.onTabSelected(3)
+            settingsListState.animateScrollToItem(3)
+        }
+    }
+
     val appBarScroll = TopAppBarDefaults.pinnedScrollBehavior()
     Scaffold(
         modifier = Modifier
@@ -658,7 +668,7 @@ private fun NodeTab(
                 }
                 if (state.setupActionLabel.isNotEmpty()) {
                     FilledTonalButton(
-                        onClick = callbacks::onSetupAction,
+                        onClick = { if (state.relayNeedsSetup) state.focusRelayNonce++ else callbacks.onSetupAction() },
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
                     ) { Text(state.setupActionLabel, maxLines = 1, style = MaterialTheme.typography.labelLarge) }
                 }
@@ -777,8 +787,8 @@ private fun NodeTab(
                 unitPill = "NEIRO",
                 unitBg = npn.neiroIconBg,
                 unitFg = npn.neiroIconFg,
-                value = stripUnit(state.neiroEarned, "NEIRO"),
-                label = "NEIRO earned",
+                value = stripUnit(state.neiroWithdrawable, "NEIRO"),
+                label = "NEIRO available",
                 onClick = onOpenWallet
             )
         }
@@ -847,6 +857,11 @@ private fun NodeActivitySummary(state: MainScreenState, onOpenActivity: () -> Un
                 Text("Recent activity", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
                 TextButton(onClick = onOpenActivity) { Text("View activity") }
             }
+            Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("Fees earned", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(state.neiroEarned, style = MaterialTheme.typography.titleSmall.tabular())
+            }
+            HorizontalDivider()
             LatestActivityRow(
                 "Latest quote", latestQuote,
                 latestQuote?.let { if (it.feeNeiro.isNotBlank()) "${it.feeNeiro} NEIRO quoted" else "${TransferQuote.units(it.feeLamports, 9)} SOL quoted" },

@@ -63,6 +63,21 @@ class RelayIdentityTest {
         assertThrows(RelayVerifier.Failure::class.java) { check(503) }
     }
 
+    @Test fun switchingWalletOnLegacyRelayPreservesTheOriginalPayersListing() {
+        val original = address(keys())
+        val privy = address(keys())
+        val oldInfo = org.json.JSONObject().put("url", "$origin/$original").put("payer", original)
+        val migrated = org.json.JSONObject().put(RelayIdentity.NODE_ROUTES, false)
+        val owner = RelayIdentity.legacyPayer(migrated, oldInfo, privy)
+        assertEquals(original, owner)
+        assertNotEquals(privy, owner)
+        migrated.put(RelayIdentity.LEGACY_PAYER, owner)
+        val running = org.json.JSONObject().put("url", RelayIdentity.url(origin, address(keys()))).put("payer", privy)
+        assertEquals(original, RelayIdentity.legacyPayer(migrated, running, original))
+        migrated.put(RelayIdentity.NODE_ROUTES, true)
+        assertEquals("", RelayIdentity.legacyPayer(migrated, running, original))
+    }
+
     @Test fun legacyListingStaysUntilAnExplicitSwitch() {
         val payer = address(keys())
         for (legacyUrl in listOf("$origin/$payer", "$origin/kora/$payer")) {

@@ -93,9 +93,13 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private boolean checkedNodeMode;
 
     private boolean savedNodeRoutes() {
-        JSONObject previous = operatorInfo();
-        return RelayIdentity.preferNode(saved.has(RelayIdentity.NODE_ROUTES), saved.optBoolean(RelayIdentity.NODE_ROUTES),
-                previous.optString("url"), previous.optString("payer"));
+        String active = operatorInfo().optString("payer");
+        try {
+            String legacy = RelayIdentity.legacyPayer(saved, new WalletCatalog(this).lastOperator(), active);
+            return legacy.isEmpty() || !legacy.equals(active);
+        } catch (Exception unreadable) {
+            return saved.optBoolean(RelayIdentity.NODE_ROUTES, true);
+        }
     }
 
     private String relayNode() throws Exception {
@@ -611,6 +615,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             if (!PhoneRelay.allowed(this, nextSettings, relayOrigin)) throw new IllegalArgumentException("This relay is not paired with this phone.");
             boolean nodeMode = relayOrigin.equals(checkedNodeOrigin) ? checkedNodeMode : sameNode || !relayOrigin.equals(previous) || savedNodeRoutes();
             nextSettings.put(RelayIdentity.NODE_ROUTES, nodeMode).put(RelayIdentity.NODE, node);
+            if (nodeMode) nextSettings.remove(RelayIdentity.LEGACY_PAYER);
+            else nextSettings.put(RelayIdentity.LEGACY_PAYER, operatorInfo().getString("payer"));
             if (custom) nextSettings.put("customRelayNode", nodeMode ? node : "");
             boolean sharedRoutes = custom ? uiState.getCustomSharedRoutes() : relayOrigin.equals(Relay.DEFAULT_ORIGIN)
                 || !relayOrigin.equals(previous) || saved.optBoolean("sharedRoutes", !saved.has("relay"));
@@ -648,9 +654,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             boolean sharedRoutes = relayOrigin.equals(Relay.DEFAULT_ORIGIN) || saved.optBoolean("sharedRoutes", !saved.has("relay"));
             if (!PhoneRelay.allowed(this, saved, relayOrigin)) throw new IllegalArgumentException("This relay is not paired with this phone.");
             JSONObject nextSettings = new JSONObject(saved.toString());
-            boolean nodeMode = savedNodeRoutes();
+            String payer = operatorInfo().optString("payer");
+            String legacy = RelayIdentity.legacyPayer(saved, new WalletCatalog(this).lastOperator(), payer);
             String node = relayNode();
-            nextSettings.put(RelayIdentity.NODE_ROUTES, nodeMode).put(RelayIdentity.NODE, node);
+            nextSettings.put(RelayIdentity.NODE_ROUTES, legacy.isEmpty()).put(RelayIdentity.NODE, node);
+            nextSettings.put(RelayIdentity.LEGACY_PAYER, legacy);
             String cfg = config();
             if (secret.isEmpty()) {
                 byte[] random = new byte[32];
@@ -669,7 +677,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             uiState.setSavedRpcUrl(endpoint);
 
             Intent i = new Intent(this, OperatorService.class)
-                .putExtra(RelayIdentity.NODE_ROUTES, nodeMode).putExtra(RelayIdentity.NODE, node)
+                .putExtra(RelayIdentity.NODE_ROUTES, legacy.isEmpty()).putExtra(RelayIdentity.NODE, node)
+                .putExtra(RelayIdentity.LEGACY_PAYER, legacy)
                 .putExtra("publicPayments", false)
                 .putExtra("relayChoice", saved.optString("relayChoice"))
                     .putExtra(PhoneRelay.PREVIOUS_WORKER, saved.optString(PhoneRelay.PREVIOUS_WORKER))
@@ -678,7 +687,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 .putExtra("relay", relayOrigin).putExtra(PhoneRelay.APPROVED, saved.optString(PhoneRelay.APPROVED)).putExtra("sharedRoutes", sharedRoutes)
                 .putExtra("rpc", endpoint)
                 .putExtra("config", cfg)
-                .putExtra("expectedPayer", operatorInfo().optString("payer")).putExtra("token", secret);
+                .putExtra("expectedPayer", payer).putExtra("token", secret);
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 23);
             }
@@ -1290,7 +1299,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
                         String headline = stopping ? "Stopping…"
                             : !ok ? (waiting ? "Starting…" : runningService ? "Checking…" : startupFailed ? "Unable to start" : showUrl ? "Offline" : "Stopped")
-                            : link.equals("Verify relay") ? "Verify relay"
+                            : link.equals("Verify relay") ? "Relay needs setup"
                             : listed ? (connected ? "Running" : link.equals("Reconnecting") ? "Reconnecting…" : "Connecting…")
                             : pending ? "Submitted"
                             : joined ? "Listed"
@@ -1301,7 +1310,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
                         String hint = stopping ? "Disconnecting."
                             : !ok ? (waiting ? "Connecting to mainnet." : runningService ? "Waiting for Kora." : startupFailed ? f : showUrl ? "Start to serve payments." : "Start to go online.")
-                            : link.equals("Verify relay") ? "Open relay settings to check the Worker version and ownership."
+                            : link.equals("Verify relay") ? "Kora is running locally. Verify or upgrade this relay to connect the device."
                             : listed ? (connected ? "Accepting payments." : "Connecting operator URL.")
                             : pending ? "Check receipt for confirmation."
                             : joined ? "Checking operator listing."
@@ -1316,7 +1325,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         uiState.setStatusHeadline(headline);
                         uiState.setStatusSubtitle(hint);
                         uiState.setRunningLive(ok && listed && connected);
-                        uiState.setTransitioning(stopping || waiting || starting || (runningService && !ok) || (ok && listed && !connected) || (ok && !listed && !pending && !joined && !needsSol && !ready));
+                        uiState.setTransitioning(stopping || waiting || starting || (runningService && !ok) || (ok && !link.equals("Verify relay") && ((listed && !connected) || (!listed && !pending && !joined && !needsSol && !ready))));
                         uiState.setErrorState(startupFailed && !ok);
 
                         uiState.setListingUrl(url);
@@ -1334,7 +1343,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         setupNeedsSol = needsSol;
                         uiState.setSetupActionNeedsSol(needsSol);
                         boolean showSetup = ok && !pending && !joined && (needsSol || ready);
-                        uiState.setSetupActionLabel(showSetup ? (needsSol ? "Fund SOL" : repair ? "Set up NEIRO" : "Finish setup") : "");
+                        uiState.setRelayNeedsSetup(ok && link.equals("Verify relay"));
+                        uiState.setSetupActionLabel(uiState.getRelayNeedsSetup() ? "Relay settings" : showSetup ? (needsSol ? "Fund SOL" : repair ? "Set up NEIRO" : "Finish setup") : "");
 
                         if (resumed && ok && ready && !pending && !joined && autoSetup && !isFinishing()) {
                             autoSetup = false;

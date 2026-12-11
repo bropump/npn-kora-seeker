@@ -221,7 +221,7 @@ public class OperatorService extends Service {
         if (managedRelay()) membership.execute(this::syncMembership);
         writeMembership("Checking mainnet listing…");
         state("Running");
-        getSystemService(NotificationManager.class).notify(23, notice("Kora is serving mainnet peer requests"));
+        getSystemService(NotificationManager.class).notify(23, notice("Mainnet operator started"));
     }
     private synchronized void state(String value) {
         if (stopping && !"Stopped".equals(value)) return;
@@ -318,7 +318,7 @@ public class OperatorService extends Service {
             if (intent != null && intent.hasExtra("rpc")) {
                 settings = new org.json.JSONObject().put("rpcChosen", true).put("relay", intent.getStringExtra("relay")).put("sharedRoutes", intent.getBooleanExtra("sharedRoutes", false)).put("publicPayments", intent.getBooleanExtra("publicPayments", false));
                 if (intent.hasExtra(RelayIdentity.NODE_ROUTES)) settings.put(RelayIdentity.NODE_ROUTES, intent.getBooleanExtra(RelayIdentity.NODE_ROUTES, false));
-                for (String name : new String[]{"rpc", "config", "token", "expectedPayer", PhoneRelay.APPROVED, PhoneRelay.CUSTOM, "relayChoice", PhoneRelay.PREVIOUS_WORKER, "customRelayWallet",RelayIdentity.NODE}) settings.put(name, intent.getStringExtra(name));
+                for (String name : new String[]{"rpc", "config", "token", "expectedPayer", PhoneRelay.APPROVED, PhoneRelay.CUSTOM, "relayChoice", PhoneRelay.PREVIOUS_WORKER, "customRelayWallet",RelayIdentity.NODE,RelayIdentity.LEGACY_PAYER}) settings.put(name, intent.getStringExtra(name));
                 synchronized (this) { if (stopping) return; saveSession(settings); }
             } else {
                 byte[] encrypted = new AtomicFile(sessionFile(this)).readFully();
@@ -330,7 +330,7 @@ public class OperatorService extends Service {
                 }
                 PhoneRelay.discardUnverified(this, chosen);
                 if (chosen.has("relayChoice")) {
-                    for (String field : new String[]{"relay","sharedRoutes",PhoneRelay.APPROVED,PhoneRelay.CUSTOM,"relayChoice",PhoneRelay.PREVIOUS_WORKER,"customRelayWallet",RelayIdentity.NODE_ROUTES,RelayIdentity.NODE})
+                    for (String field : new String[]{"relay","sharedRoutes",PhoneRelay.APPROVED,PhoneRelay.CUSTOM,"relayChoice",PhoneRelay.PREVIOUS_WORKER,"customRelayWallet",RelayIdentity.NODE_ROUTES,RelayIdentity.NODE,RelayIdentity.LEGACY_PAYER})
                         settings.put(field, chosen.opt(field));
                 }
             }
@@ -367,16 +367,15 @@ public class OperatorService extends Service {
             JSONObject previous;
             try { previous = new JSONObject(new String(previousFile.readFully(), StandardCharsets.UTF_8)); }
             catch (FileNotFoundException firstRun) { previous = new JSONObject(); }
-            nodeRoutes = RelayIdentity.preferNode(settings.has(RelayIdentity.NODE_ROUTES), settings.optBoolean(RelayIdentity.NODE_ROUTES),
-                    previous.optString("url"), previous.optString("payer"));
-            if (!nodeRoutes && !previous.optString("payer", MainActivity.base58(key.address)).equals(MainActivity.base58(key.address)))
-                throw new IllegalStateException("Verify your relay with the new wallet before starting.");
+            String payer = MainActivity.base58(key.address);
+            String legacy = RelayIdentity.legacyPayer(settings, previous, payer);
+            nodeRoutes = legacy.isEmpty() || !payer.equals(legacy);
             node = new JSONObjectHolder();
             node.value.put("node", identity.id);
             node.value.put("payer", MainActivity.base58(key.address)).put("storage", key.protection).put("genesis", OperatorKey.MAINNET);
             checkedCustomOrigin = settings.optString(PhoneRelay.CUSTOM);
             String selected = settings.optString("relay", Relay.DEFAULT_ORIGIN); relayOrigin = Relay.savedOrigin(selected);
-            socketOrigin = PhoneRelay.transport(this, settings, relayOrigin, MainActivity.base58(key.address));
+            socketOrigin = PhoneRelay.transport(this, settings, relayOrigin, payer);
             sharedRoutes = Relay.DEFAULT_ORIGIN.equals(relayOrigin) || settings.optBoolean("sharedRoutes", false); publicPayments = settings.optBoolean("publicPayments", false); node.value.put("publicPayments", publicPayments); operatorKey = key; peerToken = token;
             if (!relayOrigin.isEmpty()) node.value.put("url", publicAddress(relayOrigin));
             String result = Engine.run(this, settings.getString("config"), rpc, OperatorKey.MAINNET, key, key.address, token, "");
