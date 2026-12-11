@@ -1,6 +1,6 @@
 # NPN Kora for Seeker
 
-Android mainnet Kora operator for the Neiro Payment Network. The handset runs Kora natively, uses Android Keystore (StrongBox / TEE) for unattended operator signatures, and exposes authenticated Kora requests through an outbound authenticated WebSocket. All screens use Jetpack Compose Material 3 Expressive with automatic Light and OLED-friendly Dark themes, Google Material Symbols Rounded icons, and an included Quickstart covering funding, listing, operation, and withdrawals.
+Android mainnet Kora operator for the Neiro Payment Network. The handset runs Kora natively, supports recoverable local wallets and Privy remote wallets for unattended signing, and exposes authenticated Kora requests through an outbound authenticated WebSocket. All screens use Jetpack Compose Material 3 Expressive with automatic Light and OLED-friendly Dark themes, Google Material Symbols Rounded icons, and an included Quickstart covering funding, listing, operation, and withdrawals.
 
 ## Public operator URL
 
@@ -111,6 +111,16 @@ The Gradle build pins Google's Android UI libraries (`material:1.14.0`, `activit
 ### Self-host the relay
 
 Run `npm ci`, `npm test` and `npm start` in `relay/` behind an HTTPS reverse proxy with WebSocket upgrades enabled. Set `REGISTRY_RPC` to a private HTTPS mainnet connection used by the relay solely to verify signed operator listings. Existing deployments may use `TRITON_MAINNET_RPC`. Set `PORT` to override the loopback port (8790). Operator apps contact their configured provider directly.
+
+### Operator wallets
+
+Open **Wallet → Manage wallets** to create, select, export, or restore a wallet. An in-place update recognizes the original device-bound wallet and keeps its address active. Additional wallets become active only when you choose **Use wallet**. Stop Kora before switching, then start it with your chosen wallet. Balances, pending withdrawals, swaps and listings belong to their respective addresses.
+
+Tap a wallet for its full address and key storage details. Its actions menu includes **Remove from list**. Removed wallets stay on the phone and can be restored to the list. Removing the active wallet requires stopping Kora and leaves the active wallet unselected. To erase a local key, open **Removed wallets**, choose **Delete key permanently**, review the address, and approve with the device credential or biometrics. Deleting a device-bound key is irreversible. Kora checks the configured mainnet RPC for SOL, SPL tokens and an NPN listing before deleting one. Check any other accounts or permissions controlled by the address yourself.
+
+Every new local wallet has 12 BIP-39 recovery words at `m/44'/501'/0'/0'`. Android Keystore holds the AES-256-GCM key that encrypts the local signing material. The signer decrypts it in app memory when needed. Open the wallet menu and authenticate with your biometric or screen lock to show the words or export a passphrase-encrypted `.npn-wallet` file. Keep the words private and store the backup off the phone. Android and the terminal can restore the same address. Older recoverable wallets created without words still support file backup. Original device-bound wallets continue to sign inside their original phone’s secure hardware.
+
+For remote signing, choose **Connect Privy** and enter credentials from your own Privy operator project. The Android app verifies a random off-chain challenge, then shows the Solana address for selection. Solana Keychain sends full transactions to Privy for `signTransaction`, and uses `signMessage` for ownership proofs. Permit the operations your operator needs in its Privy wallet policy. Android Keystore protects the saved credentials on the device. Operator wallet backups exclude these credentials. Reconnect using your Privy account on a new device. Forgetting the connection removes its credentials from NPN on this phone. Revoke the authorization in Privy to revoke it at the provider.
 
 ### Wallet and listing changes
 

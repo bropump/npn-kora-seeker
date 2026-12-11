@@ -92,7 +92,7 @@ class ListingActivity : ComponentActivity() {
         }
         try {
             val settings = SettingsVault.load(getSharedPreferences("settings", 0))
-            val info = JSONObject(File(filesDir, "operator-info.json").readText())
+            val info = WalletCatalog(this).info()
             check(info.getString("genesis") == OperatorKey.MAINNET)
             listing = Listing(this, settings.getString("rpc"), info.getString("url"), info.optString("probeUrl", info.getString("url")), settings.getString("peer"), info.getString("payer"))
             val operator = requireNotNull(listing)

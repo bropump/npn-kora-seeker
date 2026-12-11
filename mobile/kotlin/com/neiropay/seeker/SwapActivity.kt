@@ -136,7 +136,7 @@ class SwapActivity : ComponentActivity() {
                     busy = false
                     quote = null
                     task {
-                        Swap.submit(q, journal)
+                        Swap.submit(this@SwapActivity, q, journal)
                         ({ status = "Submitted to Solana" })
                     }
                 }
@@ -160,7 +160,7 @@ class SwapActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         val ready = runCatching {
-            payer = JSONObject(File(filesDir, "operator-info.json").readText()).getString("payer")
+            payer = WalletCatalog(this).info().getString("payer")
             rpc = SettingsVault.load(getSharedPreferences("settings", 0)).getString("rpc")
             syncReceipt()
             status = journal.getString("last", "").orEmpty()

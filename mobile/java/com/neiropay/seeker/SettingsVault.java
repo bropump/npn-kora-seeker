@@ -34,6 +34,13 @@ final class SettingsVault {
     static void save(SharedPreferences prefs, JSONObject values) throws Exception {
         if (!prefs.edit().putString("protectedSettings", seal(values)).commit()) throw new IllegalStateException("Could not save settings");
     }
+    static JSONObject loadOperator(android.content.Context context) throws Exception {
+        JSONObject values = load(context.getSharedPreferences("settings", 0));
+        // Re-evaluate historical relay approvals for use, but never rewrite credentials
+        // merely because an activity opened or a legacy schema marker is missing.
+        PhoneRelay.discardUnverified(context, values);
+        return values;
+    }
     static JSONObject load(SharedPreferences prefs) throws Exception {
         String encoded = prefs.getString("protectedSettings", null); if (encoded == null) return new JSONObject();
         return open(encoded);

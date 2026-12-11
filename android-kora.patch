@@ -442,7 +442,7 @@ index 8bf0b03..c60364b 100644
  
  macro_rules! register_method_if_enabled {
 diff --git a/crates/lib/src/signer/bundle_signer.rs b/crates/lib/src/signer/bundle_signer.rs
-index 4b9c638..5e086c7 100644
+index 4b9c638..6752165 100644
 --- a/crates/lib/src/signer/bundle_signer.rs
 +++ b/crates/lib/src/signer/bundle_signer.rs
 @@ -6,6 +6,7 @@ use crate::{
@@ -462,8 +462,49 @@ index 4b9c638..5e086c7 100644
          fee_payer: &Pubkey,
          blockhash: &Option<solana_sdk::hash::Hash>,
          config: &Config,
+@@ -29,7 +30,7 @@ impl BundleSigner {
+         let signature = sign_with_signer_pool(
+             config,
+             &selected_signer.pubkey(),
+-            &resolved.transaction.message.serialize(),
++            &resolved.transaction,
+             "bundle signing",
+             "Bundle signing",
+         )
+diff --git a/crates/lib/src/signer/mod.rs b/crates/lib/src/signer/mod.rs
+index 9c15a40..c796e16 100644
+--- a/crates/lib/src/signer/mod.rs
++++ b/crates/lib/src/signer/mod.rs
+@@ -11,3 +11,27 @@ pub use config::{
+ };
+ pub use pool::{SignerInfo, SignerPool};
+ pub use signer::SolanaSigner;
++
++/// Ask a remote signer to sign the full wire transaction and accept only its verified slot.
++pub async fn sign_transaction_slot(
++    signer: &dyn solana_keychain::TransactionSigner,
++    original: &solana_sdk::transaction::VersionedTransaction,
++) -> Result<solana_sdk::signature::Signature, crate::KoraError> {
++    let count = usize::from(original.message.header().num_required_signatures);
++    let address = signer.pubkey();
++    let position = original.message.static_account_keys().get(..count)
++        .and_then(|keys| keys.iter().position(|key| *key == address))
++        .ok_or_else(|| crate::KoraError::SigningError("Wallet is not a required signer".into()))?;
++    if original.signatures.len() > count {
++        return Err(crate::KoraError::SigningError("Invalid signature count".into()));
++    }
++    let mut candidate = original.clone();
++    candidate.signatures.resize(count, Default::default());
++    signer.sign_transaction(&mut candidate).await
++        .map_err(|_| crate::KoraError::SigningError("Remote transaction signing failed".into()))?;
++    let signature = candidate.signatures.get(position).copied()
++        .filter(|s| s.verify(address.as_ref(), &original.message.serialize()))
++        .ok_or_else(|| crate::KoraError::SigningError("Invalid remote transaction signature".into()))?;
++    Ok(signature)
++}
++
 diff --git a/crates/lib/src/signer/pool.rs b/crates/lib/src/signer/pool.rs
-index e2f1a13..7a52ce8 100644
+index e2f1a13..6ff91c5 100644
 --- a/crates/lib/src/signer/pool.rs
 +++ b/crates/lib/src/signer/pool.rs
 @@ -6,7 +6,7 @@ use crate::{
@@ -471,7 +512,7 @@ index e2f1a13..7a52ce8 100644
  use parking_lot::Mutex;
  use rand::RngExt;
 -use solana_keychain::{Signer, SolanaSigner};
-+use solana_keychain::SolanaSigner;
++use solana_keychain::{SolanaSigner, TransactionSigner};
  use solana_sdk::pubkey::Pubkey;
  use std::{
      str::FromStr,
@@ -493,23 +534,51 @@ index e2f1a13..7a52ce8 100644
          Self {
              name,
              signer,
-@@ -250,6 +250,15 @@ impl SignerPool {
-         }
-     }
+@@ -200,6 +200,7 @@ impl SignerWithMetadata {
+ }
  
+ pub struct SignerPool {
++    transaction_wallet: Option<Arc<dyn TransactionSigner>>,
+     /// List of signers with their metadata
+     signers: Vec<SignerWithMetadata>,
+     /// Strategy for selecting signers
+@@ -246,6 +247,27 @@ impl SignerPool {
+             signers,
+             strategy: SelectionStrategy::RoundRobin,
+             current_index: AtomicUsize::new(0),
++            transaction_wallet: None,
++            probe_lease_ms: AtomicU64::new(Self::default_probe_lease_ms()),
++        }
++    }
++
++    pub fn from_transaction_wallet<T: TransactionSigner + 'static>(signer: Arc<T>) -> Self {
++        let mut pool = Self::from_wallet(signer.clone());
++        pool.transaction_wallet = Some(signer);
++        pool
++    }
++
++    pub(crate) fn transaction_wallet(&self, address: &Pubkey) -> Option<Arc<dyn TransactionSigner>> {
++        self.transaction_wallet.as_ref().filter(|s| s.pubkey() == *address).cloned()
++    }
++
 +    pub fn from_wallet(signer: Arc<dyn SolanaSigner>) -> Self {
 +        Self {
 +            signers: vec![SignerWithMetadata::new("Seeker wallet".into(), signer, 1)],
 +            strategy: SelectionStrategy::RoundRobin,
 +            current_index: AtomicUsize::new(0),
-+            probe_lease_ms: AtomicU64::new(Self::default_probe_lease_ms()),
-+        }
-+    }
-+
-     pub async fn from_config(config: SignerPoolConfig) -> Result<Self, KoraError> {
-         if config.signers.is_empty() {
-             return Err(KoraError::ValidationError("Cannot create empty signer pool".to_string()));
-@@ -318,18 +327,18 @@ impl SignerPool {
++            transaction_wallet: None,
+             probe_lease_ms: AtomicU64::new(Self::default_probe_lease_ms()),
+         }
+     }
+@@ -304,6 +326,7 @@ impl SignerPool {
+             signers,
+             strategy: config.signer_pool.strategy,
+             current_index: AtomicUsize::new(0),
++            transaction_wallet: None,
+             probe_lease_ms: AtomicU64::new(Self::default_probe_lease_ms()),
+         })
+     }
+@@ -318,18 +341,18 @@ impl SignerPool {
      }
  
      /// Records a successful signature creation, resetting consecutive failures to 0
@@ -531,7 +600,7 @@ index e2f1a13..7a52ce8 100644
      where
          F: FnOnce(&SignerWithMetadata),
      {
-@@ -378,7 +387,7 @@ impl SignerPool {
+@@ -378,7 +401,7 @@ impl SignerPool {
      fn select_next_signer_internal(
          &self,
          mode: ProbeReservationMode,
@@ -540,7 +609,7 @@ index e2f1a13..7a52ce8 100644
          if self.signers.is_empty() {
              return Err(KoraError::InternalServerError("Signer pool is empty".to_string()));
          }
-@@ -425,7 +434,7 @@ impl SignerPool {
+@@ -425,7 +448,7 @@ impl SignerPool {
          &self,
          pubkey: &str,
          mode: ProbeReservationMode,
@@ -549,7 +618,7 @@ index e2f1a13..7a52ce8 100644
          let signer_meta = self.find_signer_by_pubkey(pubkey)?;
  
          let signer_available = match mode {
-@@ -449,12 +458,12 @@ impl SignerPool {
+@@ -449,12 +472,12 @@ impl SignerPool {
      }
  
      /// Select the next eligible signer without mutating recovery probe state.
@@ -564,7 +633,7 @@ index e2f1a13..7a52ce8 100644
          self.select_next_signer_internal(ProbeReservationMode::Reserve)
      }
  
-@@ -548,12 +557,12 @@ impl SignerPool {
+@@ -548,12 +571,12 @@ impl SignerPool {
      }
  
      /// Select a signer by public key without mutating recovery probe state.
@@ -579,6 +648,22 @@ index e2f1a13..7a52ce8 100644
          self.signer_by_pubkey_internal(pubkey, ProbeReservationMode::Reserve)
      }
  }
+@@ -611,6 +634,7 @@ mod tests {
+             ],
+             strategy: SelectionStrategy::RoundRobin,
+             current_index: AtomicUsize::new(0),
++            transaction_wallet: None,
+             probe_lease_ms: AtomicU64::new(SignerPool::default_probe_lease_ms()),
+         }
+     }
+@@ -661,6 +685,7 @@ mod tests {
+             signers: vec![],
+             strategy: SelectionStrategy::RoundRobin,
+             current_index: AtomicUsize::new(0),
++            transaction_wallet: None,
+             probe_lease_ms: AtomicU64::new(SignerPool::default_probe_lease_ms()),
+         };
+ 
 diff --git a/crates/lib/src/state.rs b/crates/lib/src/state.rs
 index 13c01c9..2942b1d 100644
 --- a/crates/lib/src/state.rs
@@ -715,7 +800,7 @@ index 8d11012..a97ffd7 100644
                  let is_inflow = match &destination_account_info {
                      Some((account_owner, destination_mint, _, close_authority))
 diff --git a/crates/lib/src/transaction/retry_util.rs b/crates/lib/src/transaction/retry_util.rs
-index 5d723b7..d4d4971 100644
+index 5d723b7..abc5898 100644
 --- a/crates/lib/src/transaction/retry_util.rs
 +++ b/crates/lib/src/transaction/retry_util.rs
 @@ -4,6 +4,7 @@ use crate::{
@@ -726,8 +811,36 @@ index 5d723b7..d4d4971 100644
  use solana_keychain::SolanaSigner;
  use solana_sdk::{pubkey::Pubkey, signature::Signature, transaction::VersionedTransaction};
  use std::{future::Future, time::Duration};
+@@ -92,7 +93,7 @@ where
+ pub(crate) async fn sign_with_signer_pool(
+     config: &Config,
+     signer_pubkey: &Pubkey,
+-    message_bytes: &[u8],
++    tx: &VersionedTransaction,
+     retry_operation_name: &str,
+     error_prefix: &str,
+ ) -> Result<Signature, KoraError> {
+@@ -100,10 +101,15 @@ pub(crate) async fn sign_with_signer_pool(
+     let max_retries = config.kora.sign_max_retries;
+     let admitted_at = std::time::Instant::now();
+     let signer = reserve_request_signer_by_pubkey(signer_pubkey)?;
++    let transaction_wallet = get_signer_pool()?.transaction_wallet(signer_pubkey);
++    let message_bytes = tx.message.serialize();
+     match sign_with_retry(sign_timeout, max_retries, retry_operation_name, error_prefix, || async {
+-        signer
+-            .sign_message(message_bytes)
+-            .await
++        if let Some(wallet) = &transaction_wallet {
++            // Keep every original signature. Only accept the operator's signature over this message.
++            let sig = crate::signer::sign_transaction_slot(wallet.as_ref(), tx).await?;
++            return Ok(sig);
++        }
++        signer.sign_message(&message_bytes).await
+             .map_err(|e| KoraError::SigningError(sanitize_error!(e)))
+     })
+     .await
 diff --git a/crates/lib/src/transaction/versioned_transaction.rs b/crates/lib/src/transaction/versioned_transaction.rs
-index fa99e1c..717b106 100644
+index fa99e1c..5609114 100644
 --- a/crates/lib/src/transaction/versioned_transaction.rs
 +++ b/crates/lib/src/transaction/versioned_transaction.rs
 @@ -5,7 +5,7 @@ use solana_client::{
@@ -884,6 +997,15 @@ index fa99e1c..717b106 100644
          validator.validate_lamport_fee(estimated_fee)?;
  
          let permitted_lamport_outflow = if appends_lighthouse_assertion {
+@@ -582,7 +640,7 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
+         let signature = sign_with_signer_pool(
+             config,
+             &fee_payer,
+-            &transaction.message.serialize(),
++            &transaction,
+             "signing",
+             "Signing",
+         )
 @@ -600,7 +658,7 @@ impl VersionedTransactionOps for VersionedTransactionResolved {
      async fn sign_and_send_transaction(
          &mut self,

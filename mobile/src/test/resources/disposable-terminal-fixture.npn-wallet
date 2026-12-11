@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "pubkey": "tQAMBVUvSRyQ9RUqGvn7TMqfzJhWpgDRTb4P8T5JaTk",
+  "kdf": "argon2id",
+  "salt_b64": "Ys2N4z57ZlZDBSrAOgZPuA==",
+  "nonce_b64": "rBDfmcAIx1/cZKxe",
+  "ciphertext_b64": "x+fWHShTJzga0OQ0NAcAllcG/Ifo2kacZP5vrophBSYDK0czC5TRTrQHNmX8HBz+f1soRl9EK9MnuYdKBsNcbmaxco6x/s6YMbvjZJMUOkQBGP3rU93X9QtUCtr+M6LdtGBgorDGi4HeKXNT+q7yScP3M4UFU//zvAIbtqfdHKdEwbRps2CXWe7QpaycrSaxeJJzoYODbBnHZwV2NrTxHCPhMIitq6CDSepvHG9ql+2Dh5bcvRR5cd5YDm1Y5iDed9acRUXFtFya3CEo5CSwbuIm2cB6"
+}

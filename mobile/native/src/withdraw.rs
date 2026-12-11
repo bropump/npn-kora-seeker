@@ -1,6 +1,5 @@
-use crate::wallet::Wallet;
 use anyhow::{anyhow, ensure, Result};
-use jni::{objects::{JByteArray, JClass, JObject, JString}, sys::{jboolean, jlong, jstring}, JNIEnv};
+use jni::{objects::{JClass, JString}, sys::{jboolean, jlong, jstring}, JNIEnv};
 use kora_lib::transaction::TransactionUtil;
 use solana_sdk::{hash::Hash, message::{Message, VersionedMessage}, pubkey::Pubkey};
 use spl_associated_token_account_interface::{address::get_associated_token_address_with_program_id, instruction::create_associated_token_account_idempotent};
@@ -25,26 +24,6 @@ fn transfer_message(from:Pubkey,to:Pubkey,hash:Hash,amount:jlong,token:jboolean)
 
 // Only called from the private owner screen after Android confirms user presence.
 // No Kora network method can reach this function.
-#[no_mangle]
-pub extern "system" fn Java_com_neiropay_seeker_Engine_ownerTransfer(mut env: JNIEnv, _: JClass, handle: JObject, key: JByteArray, recipient: JString, recent: JString, amount: jlong, token: jboolean) -> jstring {
-    let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String>{
-        ensure!(amount>0,"Amount must be positive");
-        let bytes=env.convert_byte_array(key)?;
-        let wallet=Wallet::new(&mut env,handle,&bytes)?;
-        let to=Pubkey::from_str(&String::from(env.get_string(&recipient)?))?;
-        let hash=Hash::from_str(&String::from(env.get_string(&recent)?))?;
-        let msg=transfer_message(wallet.address,to,hash,amount,token)?;
-        let sig=wallet.sign(&msg.serialize())?;
-        let mut tx=TransactionUtil::new_unsigned_versioned_transaction(msg);
-        tx.signatures[0]=sig;
-        Ok(format!("{} {}",sig,TransactionUtil::encode_versioned_transaction(&tx)?))
-    })).unwrap_or_else(|_|Err(anyhow!("Transfer assembly failed")));
-    match result {
-        Ok(v)=>env.new_string(v).map(|s|s.into_raw()).unwrap_or(std::ptr::null_mut()),
-        Err(e)=>{let _=env.throw_new("java/lang/IllegalStateException",e.to_string());std::ptr::null_mut()}
-    }
-}
-
 #[no_mangle]
 pub extern "system" fn Java_com_neiropay_seeker_Engine_transferDraft(mut env:JNIEnv,_:JClass,source:JString,dest:JString,recent:JString,amount:jlong,token:jboolean)->jstring{
     let result=std::panic::catch_unwind(std::panic::AssertUnwindSafe(||->Result<String>{

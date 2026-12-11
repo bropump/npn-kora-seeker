@@ -67,10 +67,6 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             connected = b.getString("source", "");
             token = b.getBoolean("token", false);
         }
-        String pendingSource = getSharedPreferences("settings", 0).getString("pendingFundingSource", "");
-        if (fund && !pendingSource.isEmpty() && getSharedPreferences("fund-history-" + pendingSource + OperatorKey.MAINNET, 0).contains("pending")) {
-            connected = pendingSource;
-        }
         if (!connected.isEmpty()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
 
         uiState = new OwnerScreenState();
@@ -129,8 +125,9 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         });
 
         try {
-            JSONObject info = new JSONObject(new String(Files.readAllBytes(new File(getFilesDir(), "operator-info.json").toPath()), StandardCharsets.UTF_8));
+            JSONObject info = new WalletCatalog(this).info();
             payer = info.getString("payer");
+            walletSuffix = new WalletCatalog(this).isOriginal(payer) ? "" : "-" + payer;
             genesis = info.getString("genesis");
             if (!OperatorKey.MAINNET.equals(genesis)) throw new Exception();
             rpc = SettingsVault.load(getSharedPreferences("settings", MODE_PRIVATE)).getString("rpc");
@@ -145,6 +142,10 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             setupDepositPage();
             return;
         }
+        String pendingSource = getSharedPreferences("settings", 0).getString(fundingPrefKey(), "");
+        if (fund && !pendingSource.isEmpty() && getSharedPreferences(historyName(true, pendingSource), 0).contains("pending")) {
+            connected = pendingSource;
+        }
         setHistory();
 
         String prefill = b != null ? b.getString("amount", "") : getIntent().getStringExtra("amount");
@@ -155,8 +156,13 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         refresh();
     }
 
+    private String walletSuffix = "";
+    private String fundingPrefKey() { return "pendingFundingSource" + walletSuffix; }
+    private String historyName(boolean funding, String source) {
+        return (funding ? "fund-history-" + source : "owner-history-") + genesis + walletSuffix;
+    }
     private void setHistory() {
-        history = getSharedPreferences((fund ? "fund-history-" + connected : "owner-history-") + genesis, 0);
+        history = getSharedPreferences(historyName(fund, connected), 0);
     }
 
     @Override
@@ -197,8 +203,8 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void setupDepositPage() {
         uiState.setDepositBalanceText("Checking operator balance…");
-        String prior = getSharedPreferences("settings", 0).getString("pendingFundingSource", "");
-        uiState.setShowCheckLatestDeposit(!prior.isEmpty() && getSharedPreferences("fund-history-" + prior + genesis, 0).contains("pending"));
+        String prior = getSharedPreferences("settings", 0).getString(fundingPrefKey(), "");
+        uiState.setShowCheckLatestDeposit(!prior.isEmpty() && getSharedPreferences(historyName(true, prior), 0).contains("pending"));
         io.execute(() -> {
             try {
                 com.google.zxing.common.BitMatrix qr = new com.google.zxing.qrcode.QRCodeWriter()
@@ -492,7 +498,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         uiState.setStatusText("Approve the " + unit() + " deposit in Seeker Wallet.");
         final JSONObject intent = new JSONObject();
         WalletLink.sendFunding(this, Listing.key(connected), q.wire, () -> {
-            getSharedPreferences("settings", 0).edit().putString("pendingFundingSource", connected).commit();
+            getSharedPreferences("settings", 0).edit().putString(fundingPrefKey(), connected).commit();
             intent.put("draft", Listing.b64(q.wire)).put("expiry", q.expiry).put("slot", q.slot);
             synchronized (OwnerActivity.class) {
                 if (history.contains("pending") || !history.edit().putString("pending", intent.toString()).commit()) {
@@ -576,9 +582,9 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     execute(() -> {
                         if (history.contains("pending")) throw new Exception("Check the previous withdrawal first.");
                         verifyBeforeSigning(raw, approved);
-                        OperatorKey key = new OperatorKey(genesis);
+                        OperatorKey key = new OperatorKey(OwnerActivity.this, genesis);
                         if (!MainActivity.base58(key.address).equals(payer)) throw new Exception("Operator key changed");
-                        byte[] sig = key.sign(Arrays.copyOfRange(draft, 65, draft.length));
+                        byte[] sig = key.signTransaction(draft);
                         byte[] wire = draft.clone();
                         System.arraycopy(sig, 0, wire, 1, 64);
                         JSONObject pending = new JSONObject()

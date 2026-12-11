@@ -53,8 +53,8 @@ Options:
                             com.neiropay.seeker.community with --community).
   --official-signer <hex>   Bake expected official 64-char SHA-256 cert digest into
                             BuildConfig.OFFICIAL_SIGNER_SHA256 (official releases).
-  --version-code <int>      Override Android versionCode (default: 50).
-  --version-name <str>      Override Android versionName (default: 0.26.0).
+  --version-code <int>      Override the versionCode from mobile/build.gradle.
+  --version-name <str>      Override the versionName from mobile/build.gradle.
   --output <path>           Output APK path (default: mobile/build/NPN-Kora-Seeker.apk).
   --skip-native             Skip Rust native build and reuse existing libneiro_seeker.so.
   --install                 Install signed APK onto a connected Seeker via adb install -r.

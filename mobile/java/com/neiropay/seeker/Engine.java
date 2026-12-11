@@ -244,8 +244,9 @@ final class Engine {
         wsPool.clear();
     }
 
+    static native byte[] deriveWallet(byte[] input, boolean words);
+    static native byte[] privySign(Context context, byte[] credentials, byte[] expectedAddress, byte[] input, boolean transaction) throws java.security.GeneralSecurityException;
     static native String run(Context context, String config, String rpc, String genesis, OperatorKey signer, byte[] key, String apiToken, String jupiterKey);
-    static native String ownerTransfer(OperatorKey key, byte[] payer, String recipient, String blockhash, long amount, boolean token);
     static native String setupWire(byte[] payer, String blockhash, byte[] terms, byte[] signature, long rent, boolean writeRecord, boolean includeAta);
     static native String feeAddress(byte[] payer);
     static native String transferDraft(String source, String destination, String blockhash, long amount, boolean token);

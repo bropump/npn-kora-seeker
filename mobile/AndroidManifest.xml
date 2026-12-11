@@ -9,7 +9,7 @@
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
   <uses-permission android:name="android.permission.WAKE_LOCK"/>
   <queries><intent><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="solana-wallet"/></intent><intent><action android:name="android.intent.action.VIEW"/><category android:name="android.intent.category.BROWSABLE"/><data android:scheme="https" android:host="connect.solanamobile.com"/></intent></queries>
-  <application android:label="NPN Kora" android:theme="@style/NpnApp" android:allowBackup="false" android:networkSecurityConfig="@xml/network_security_config" android:extractNativeLibs="true" android:icon="@drawable/neiro_coin">
+  <application android:label="${npnAppLabel}" android:theme="@style/NpnApp" android:allowBackup="false" android:networkSecurityConfig="@xml/network_security_config" android:extractNativeLibs="true" android:icon="@drawable/neiro_coin">
     <provider android:name=".UpdateFileProvider" android:authorities="${applicationId}.updates" android:exported="false" android:grantUriPermissions="true">
       <meta-data android:name="android.support.FILE_PROVIDER_PATHS" android:resource="@xml/update_paths"/>
     </provider>
@@ -18,6 +18,7 @@
     </activity>
     <activity android:name=".ClaimRelayActivity" android:exported="false"/>
     <activity android:name=".ListingActivity" android:exported="false"/>
+    <activity android:name=".WalletManagerActivity" android:exported="false" android:windowSoftInputMode="adjustResize"/>
     <activity android:name=".SwapActivity" android:exported="false"/>
     <activity android:name=".OwnerActivity" android:windowSoftInputMode="stateAlwaysHidden|adjustResize" android:exported="false"/>
     <receiver android:name=".ResumeOperator" android:process=":operator" android:exported="false">

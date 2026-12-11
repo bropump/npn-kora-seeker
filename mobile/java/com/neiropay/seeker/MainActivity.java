@@ -55,6 +55,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newCachedThreadPool();
 
+    private final androidx.activity.result.ActivityResultLauncher<Intent> wallets =
+        registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), result -> {
+            if (result.getResultCode() == RESULT_OK) recreate();
+        });
     private final androidx.activity.result.ActivityResultLauncher<Intent> cloudflareSetup =
         registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), result -> {
             Intent data = result.getData();
@@ -129,26 +133,22 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         stopRequested = b != null && b.getBoolean("stopRequested");
         restartForSettings = b != null && b.getBoolean("restartForSettings");
         prefs = getSharedPreferences("settings", MODE_PRIVATE);
-        prefs.edit().remove("wallet").remove("withdrawAddress").remove("payoutKey").apply();
-        getSharedPreferences("wallet-association", 0).edit().clear().apply();
+
 
         String settingsError = "";
         try {
-            saved = SettingsVault.load(prefs);
-            if (PhoneRelay.discardUnverified(this, saved)) SettingsVault.save(prefs, saved);
-        } catch (Exception e) {
-            settingsError = "Could not read saved settings. Review the fields before starting.";
+            saved = SettingsVault.loadOperator(this);
+        } catch (Exception unreadable) {
+            new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
+                .setTitle("Unlock saved settings")
+                .setMessage("Android could not open the saved configuration. Unlock the phone and retry.")
+                .setPositiveButton("Retry", (dialog, which) -> recreate())
+                .setNegativeButton("Close", (dialog, which) -> finish())
+                .setOnCancelListener(dialog -> finish()).show();
+            return;
         }
-        if (!saved.has("mainnetSchema") && saved.length() > 0) {
-            saved = new JSONObject();
-            settingsError = "Update applied. Review your mainnet RPC and operator policy before starting.";
-        }
-        if (saved.has("rpc") && savedRpc().isEmpty()) {
-            saved.remove("rpc");
-            saved.remove("rpcChosen");
-            try { SettingsVault.save(prefs, saved); }
-            catch (Exception e) { settingsError = "Could not save RPC settings."; }
-        }
+        prefs.edit().remove("wallet").remove("withdrawAddress").remove("payoutKey").apply();
+        getSharedPreferences("wallet-association", 0).edit().clear().apply();
         secret = saved.optString("peer", "");
         advanced = saved.optString("advanced", "");
 
@@ -203,6 +203,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             @Override public void onStartNode() { autoSetup = true; startNode(); }
             @Override public void onStopNode() { stopNode(); }
             @Override public void onSetupAction() { if (setupNeedsSol) openMoney(true); else openListing(false); }
+            @Override public void onManageWallets() { wallets.launch(new Intent(MainActivity.this, WalletManagerActivity.class)); }
             @Override public void onFundSol() { openMoney(true); }
             @Override public void onWithdraw() { openMoney(false); }
             @Override public void onOpenSwap() {
@@ -677,7 +678,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 .putExtra("relay", relayOrigin).putExtra(PhoneRelay.APPROVED, saved.optString(PhoneRelay.APPROVED)).putExtra("sharedRoutes", sharedRoutes)
                 .putExtra("rpc", endpoint)
                 .putExtra("config", cfg)
-                .putExtra("token", secret);
+                .putExtra("expectedPayer", operatorInfo().optString("payer")).putExtra("token", secret);
             if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
                 requestPermissions(new String[]{android.Manifest.permission.POST_NOTIFICATIONS}, 23);
             }
@@ -697,7 +698,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private JSONObject operatorInfo() {
         try {
-            JSONObject info = new JSONObject(new String(Files.readAllBytes(new File(getFilesDir(), "operator-info.json").toPath()), StandardCharsets.UTF_8));
+            JSONObject info = new WalletCatalog(this).info();
             return OperatorKey.MAINNET.equals(info.optString("genesis")) ? info : new JSONObject();
         } catch (Exception e) {
             return new JSONObject();
@@ -955,7 +956,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void checkDevice() {
         String endpoint = uiState.getRpcInput().trim();
-        uiState.setDiagDevice(new DiagResult(DiagStatus.Running, "Checking mainnet and hardware signer…", -1L));
+        uiState.setDiagDevice(new DiagResult(DiagStatus.Running, "Checking mainnet and wallet signer…", -1L));
         io.execute(() -> {
             long t0 = SystemClock.elapsedRealtime();
             String stage = "mainnet connection";
@@ -964,15 +965,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             try {
                 long slot = Chain.checkMainnetFresh(endpoint);
                 stage = "device signer";
-                OperatorKey key = new OperatorKey(OperatorKey.MAINNET);
+                OperatorKey key = new OperatorKey(MainActivity.this, OperatorKey.MAINNET);
                 byte[] challenge = "NeiroPay device readiness check".getBytes(StandardCharsets.UTF_8);
                 byte[] signature = key.sign(challenge);
-                KeyStore store = KeyStore.getInstance("AndroidKeyStore");
-                store.load(null);
-                Signature verify = Signature.getInstance("Ed25519");
-                verify.initVerify(store.getCertificate("neiropay.payer.v1." + OperatorKey.MAINNET));
-                verify.update(challenge);
-                if (!verify.verify(signature)) throw new IOException("Device signature did not verify");
+                if (!org.bouncycastle.math.ec.rfc8032.Ed25519.verify(signature, 0, key.address, 0, challenge, 0, challenge.length)) throw new IOException("Device signature did not verify");
                 ok = true;
                 result = "Mainnet slot " + slot + " · NEIRO verified · Ed25519 signer OK";
             } catch (Exception e) {
@@ -1268,6 +1264,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         JSONObject info = operatorInfo();
                         String url = info.optString("url"), member = "", link = "";
                         try {
+                            if (!ok) throw new IOException();
                             member = new String(Files.readAllBytes(new File(getFilesDir(), "membership-status").toPath()), StandardCharsets.UTF_8);
                             link = new String(Files.readAllBytes(new File(getFilesDir(), "relay-status").toPath()), StandardCharsets.UTF_8);
                         } catch (Exception ignored) {}
@@ -1360,7 +1357,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     @Override
     protected void onSaveInstanceState(Bundle b) {
         super.onSaveInstanceState(b);
-        b.putInt("tab", uiState.getSelectedTab());
+        if (uiState != null) b.putInt("tab", uiState.getSelectedTab());
         b.putBoolean("stopRequested", stopRequested);
         b.putBoolean("restartForSettings", restartForSettings);
     }
@@ -1368,6 +1365,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     @Override
     public void onResume() {
         super.onResume();
+        if (uiState == null) return;
         resumed = true;
         uiState.setHasPersonalSetup(getSharedPreferences("cloudflare-claim", MODE_PRIVATE).contains("protectedSettings"));
         resumeCloudflareClaim();

@@ -4,6 +4,8 @@ mod swap;
 mod listing;
 mod withdraw;
 mod wallet;
+mod privy;
+mod portable;
 use anyhow::{anyhow, Result};
 use jni::{objects::{JClass, JObject, JString}, sys::jstring, JNIEnv};
 use kora_lib::{Config, CacheUtil, rpc_server::{run_rpc_server, KoraRpc}, validator::config_validator::ConfigValidator, state::init_config};
@@ -145,7 +147,7 @@ async fn serve(lifecycle: Lifecycle, config_text: String, wallet: wallet::Wallet
     wallet.payment = payment;
     init_config(config)?;
     ConfigValidator::validate_with_result(&rpc, true).await.map_err(|errors| anyhow!(errors.join("\n")))?;
-    kora_lib::state::init_signer_pool(kora_lib::signer::SignerPool::from_wallet(Arc::new(wallet)))?;
+    kora_lib::state::init_signer_pool(wallet.into_pool().await?)?;
     CacheUtil::init(&rpc).await?;
     let handles = run_rpc_server(KoraRpc::new(rpc), 0).await?;
     lifecycle.notify(handles.bound_port.into())?;

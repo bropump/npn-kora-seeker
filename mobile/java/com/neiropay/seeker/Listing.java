@@ -198,8 +198,8 @@ final class Listing {
             byte[] message = Arrays.copyOfRange(raw, 65, raw.length);
             long price = ((JSONObject) rpc("getFeeForMessage", new JSONArray().put(b64(message)).put(finalized()))).getLong("value");
             require(price > 0 && price <= 10000, "Close fee exceeds the approved cap");
-            OperatorKey k = new OperatorKey(OperatorKey.MAINNET); require(Arrays.equals(k.address, address), "Operator changed");
-            byte[] sig = k.sign(message); System.arraycopy(sig, 0, raw, 1, 64);
+            OperatorKey k = new OperatorKey(app, OperatorKey.MAINNET); require(Arrays.equals(k.address, address), "Operator changed");
+            byte[] sig = k.signTransaction(raw); System.arraycopy(sig, 0, raw, 1, 64);
             JSONObject pending = new JSONObject().put("wire", b64(raw)).put("signature", MainActivity.base58(sig)).put("expiry", latest.getLong("lastValidBlockHeight")).put("action", "close");
             require(journal.edit().putString("pending", pending.toString()).commit(), "Cannot save close receipt"); return broadcast(pending);
         }
@@ -214,8 +214,8 @@ final class Listing {
             if (unchanged) return "Verified on mainnet. The current listing already matches.";
             require(reviewId().equals(reviewed), "Setup changed. Review the current amounts again.");
             requireFunds(); require(setupCost() <= maxDebit, "Listing cost changed; review again.");
-            OperatorKey signer = new OperatorKey(OperatorKey.MAINNET); require(Arrays.equals(signer.address, address), "Operator key changed");
-            byte[] wire = wire(recordMatches ? new byte[64] : signer.sign(proof())); byte[] sig = signer.sign(Arrays.copyOfRange(wire, 65, wire.length)); System.arraycopy(sig, 0, wire, 1, 64);
+            OperatorKey signer = new OperatorKey(app, OperatorKey.MAINNET); require(Arrays.equals(signer.address, address), "Operator key changed");
+            byte[] wire = wire(recordMatches ? new byte[64] : signer.sign(proof())); byte[] sig = signer.signTransaction(wire); System.arraycopy(sig, 0, wire, 1, 64);
             String signature = MainActivity.base58(sig);
             JSONObject pending = new JSONObject().put("wire", b64(wire)).put("signature", signature).put("expiry", expiry).put("action", recordMatches ? "fee-account" : "listing");
             require(journal.edit().putString("pending", pending.toString()).commit(), "Cannot save submission receipt");

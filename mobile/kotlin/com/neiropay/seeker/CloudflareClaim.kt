@@ -226,7 +226,7 @@ internal class CloudflareClaim(context: Context, private val node: String) {
                 res.status == 409 && res.json.optString("protocol") == "npn-relay/2" &&
                 res.json.optString("node") == node && res.json.optString("requiresLegacyWallet") == previousWallet
             if (awaitingMigration) {
-                val activeWallet = MainActivity.base58(OperatorKey(OperatorKey.MAINNET).address)
+                val activeWallet = MainActivity.base58(OperatorKey(app, OperatorKey.MAINNET).address)
                 if (activeWallet != previousWallet) throw Failure("Use the original operator wallet to finish this Worker upgrade.")
             } else if (!entry.has("node")) {
                 throw Failure("Update the existing Worker in your Cloudflare account. Its original operator wallet must connect once to bind this installation.")

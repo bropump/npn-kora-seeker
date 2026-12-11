@@ -1,7 +1,10 @@
 use anyhow::{anyhow, ensure, Result};
 use async_trait::async_trait;
 use jni::{objects::{GlobalRef, JByteArray, JObject, JValue}, JNIEnv, JavaVM};
-use solana_keychain::{SignerError, SolanaSigner};
+use solana_keychain::{PrivySigner, SignerError, SolanaSigner, TransactionSigner, SignTransactionResult};
+use solana_sdk::transaction::VersionedTransaction;
+use kora_lib::signer::SignerPool;
+use zeroize::Zeroizing;
 use solana_sdk::{pubkey::Pubkey, signature::Signature};
 use std::sync::Arc;
 
@@ -46,6 +49,7 @@ impl SignerInner {
 pub struct Wallet {
     pub address: Pubkey,
     pub payment: String,
+    remote: Option<crate::privy::Credentials>,
     inner: Arc<SignerInner>,
 }
 
@@ -57,16 +61,30 @@ impl Wallet {
             vm: env.get_java_vm()?,
             handle: env.new_global_ref(object)?,
         });
-        inner.sign(b"NeiroPay Android operator startup key check")?;
+        let bytes = env.call_method(inner.handle.as_obj(), "openPrivySession", "()[B", &[])?.l()?;
+        let remote = if bytes.is_null() {
+            inner.sign(b"NeiroPay Android operator startup key check")?;
+            None
+        } else {
+            let array = JByteArray::from(bytes);
+            let config = Zeroizing::new(env.convert_byte_array(&array)?);
+            env.set_byte_array_region(&array, 0, &vec![0; config.len()])?;
+            Some(crate::privy::credentials(&config)?)
+        };
         Ok(Self {
             payment: String::new(),
+            remote,
             address: pubkey,
             inner,
         })
     }
 
-    pub fn sign(&self, message: &[u8]) -> Result<Signature> {
-        self.inner.sign(message)
+    pub async fn into_pool(mut self) -> Result<SignerPool> {
+        if let Some(config) = self.remote.take() {
+            let signer = crate::privy::connect(config, Some(self.address)).await?;
+            return Ok(SignerPool::from_transaction_wallet(Arc::new(PrivyWallet { signer, wallet: self })));
+        }
+        Ok(SignerPool::from_wallet(Arc::new(self)))
     }
 }
 
@@ -93,5 +111,33 @@ impl SolanaSigner for Wallet {
         .await
         .map_err(|_| SignerError::SigningFailed("Hardware signing task interrupted".into()))?
         .map_err(|e| SignerError::SigningFailed(e.to_string()))
+    }
+}
+
+struct PrivyWallet {
+    signer: PrivySigner,
+    wallet: Wallet,
+}
+
+#[async_trait]
+impl SolanaSigner for PrivyWallet {
+    fn pubkey(&self) -> Pubkey { self.wallet.address }
+    async fn is_available(&self) -> bool { self.signer.is_available().await }
+    async fn sign_message(&self, _: &[u8]) -> Result<Signature, SignerError> {
+        Err(SignerError::SigningFailed("Sponsorship requires a full transaction".into()))
+    }
+}
+
+#[async_trait]
+impl TransactionSigner for PrivyWallet {
+    async fn sign_transaction(&self, tx: &mut VersionedTransaction) -> Result<SignTransactionResult, SignerError> {
+        let result = self.signer.sign_transaction(tx).await
+            .map_err(|_| SignerError::SigningFailed("Privy declined transaction signing".into()))?;
+        let sig = match &result { SignTransactionResult::Complete((_, sig)) | SignTransactionResult::Partial((_, sig)) => sig };
+        let mut env = self.wallet.inner.vm.attach_current_thread()
+            .map_err(|_| SignerError::SigningFailed("Could not attach the operator journal".into()))?;
+        self.wallet.inner.record_sponsorship_with_env(&mut env, sig, &self.wallet.payment)
+            .map_err(|_| SignerError::SigningFailed("Could not record sponsorship".into()))?;
+        Ok(result)
     }
 }

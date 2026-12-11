@@ -312,12 +312,13 @@ public class OperatorService extends Service {
     }
     private void runSession(Intent intent) {
         String rpc = "", token = "";
-        try {
+        try (RandomAccessFile lease = WalletCatalog.serviceLock(this);
+             java.nio.channels.FileLock held = lease.getChannel().lock()) {
             org.json.JSONObject settings;
             if (intent != null && intent.hasExtra("rpc")) {
                 settings = new org.json.JSONObject().put("rpcChosen", true).put("relay", intent.getStringExtra("relay")).put("sharedRoutes", intent.getBooleanExtra("sharedRoutes", false)).put("publicPayments", intent.getBooleanExtra("publicPayments", false));
                 if (intent.hasExtra(RelayIdentity.NODE_ROUTES)) settings.put(RelayIdentity.NODE_ROUTES, intent.getBooleanExtra(RelayIdentity.NODE_ROUTES, false));
-                for (String name : new String[]{"rpc", "config", "token", PhoneRelay.APPROVED, PhoneRelay.CUSTOM, "relayChoice", PhoneRelay.PREVIOUS_WORKER, "customRelayWallet",RelayIdentity.NODE}) settings.put(name, intent.getStringExtra(name));
+                for (String name : new String[]{"rpc", "config", "token", "expectedPayer", PhoneRelay.APPROVED, PhoneRelay.CUSTOM, "relayChoice", PhoneRelay.PREVIOUS_WORKER, "customRelayWallet",RelayIdentity.NODE}) settings.put(name, intent.getStringExtra(name));
                 synchronized (this) { if (stopping) return; saveSession(settings); }
             } else {
                 byte[] encrypted = new AtomicFile(sessionFile(this)).readFully();
@@ -355,7 +356,11 @@ public class OperatorService extends Service {
             }
             if (stopping) return; sessionRpc = rpc; writeMembership("Checking mainnet listing…");
             state("Starting mainnet operator…");
-            OperatorKey key = new OperatorKey(OperatorKey.MAINNET); key.earnings = Earnings.get(this);
+            OperatorKey key = new OperatorKey(this, OperatorKey.MAINNET, true);
+            String expectedPayer = settings.optString("expectedPayer");
+            if (!expectedPayer.isEmpty() && !expectedPayer.equals(MainActivity.base58(key.address)))
+                throw new IllegalStateException("Active wallet changed. Start the operator again.");
+            key.earnings = Earnings.get(this);
             identity = RelayIdentity.get(this);
             RelayIdentity.requireIdentity(settings.optString(RelayIdentity.NODE), identity.id);
             AtomicFile previousFile = new AtomicFile(new File(getFilesDir(), "operator-info.json"));

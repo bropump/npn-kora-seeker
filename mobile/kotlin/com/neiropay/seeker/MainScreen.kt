@@ -262,6 +262,7 @@ internal interface MainScreenCallbacks {
     fun onStartNode()
     fun onStopNode()
     fun onSetupAction()
+    fun onManageWallets()
     fun onFundSol()
     fun onWithdraw()
     fun onOpenSwap()
@@ -441,7 +442,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                                 )
                             }
                             Text(
-                                listOf("NPN Kora", "Activity", "Wallet", "Settings")[tab],
+                                listOf("NPN Kora", "Activity", "Wallet", "Settings")[tab] + if (BuildConfig.DEBUG) " · Test" else "",
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1
                             )
@@ -1215,7 +1216,6 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-        // 1. Operator Wallet Card (single source of truth for balances & address copy)
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1228,22 +1228,17 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                     .padding(22.dp),
                 verticalArrangement = Arrangement.spacedBy(18.dp)
             ) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    Image(
-                        painter = painterResource(R.drawable.neiro_coin),
-                        contentDescription = "NEIRO",
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                    )
-                    Text(
-                        text = "Operator Wallet",
-                        style = MaterialTheme.typography.titleLarge,
-                        color = npn.onHeroContainer
-                    )
+                Surface(onClick = callbacks::onManageWallets, shape = MaterialTheme.shapes.medium,
+                    color = Color.Transparent, contentColor = npn.onHeroContainer) {
+                    Row(modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp),
+                        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Icon(painterResource(R.drawable.ms_account_balance_wallet), null, modifier = Modifier.size(28.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("Operator wallet", style = MaterialTheme.typography.titleLarge)
+                            Text("Manage wallets", style = MaterialTheme.typography.labelLarge, color = npn.heroAccent)
+                        }
+                        Icon(painterResource(R.drawable.ms_chevron_right), null)
+                    }
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
@@ -1334,7 +1329,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                     }
                 } else {
                     Text(
-                        text = "Start node to create wallet.",
+                        text = "Open Manage wallets to create, restore or choose a wallet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = npn.heroSubtext
                     )

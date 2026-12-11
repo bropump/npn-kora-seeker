@@ -50,12 +50,12 @@ final class Swap {
             simFuture.cancel(false);
         }
     }
-    static synchronized void submit(Swap q, SharedPreferences ledger) throws Exception {
+    static synchronized void submit(android.content.Context context, Swap q, SharedPreferences ledger) throws Exception {
         Listing.require(!ledger.contains("pending"), "Check your previous swap first.");
         Listing.require(((Number) Chain.call(q.rpc, "getBlockHeight", new JSONArray().put(config()))).longValue() < q.expiry - 5, "Quote expired. Review a new quote.");
-        OperatorKey key = new OperatorKey(OperatorKey.MAINNET);
+        OperatorKey key = new OperatorKey(context, OperatorKey.MAINNET);
         Listing.require(MainActivity.base58(key.address).equals(q.payer), "Operator wallet changed");
-        byte[] raw = q.wire.clone(), sig = key.sign(Arrays.copyOfRange(raw, 65, raw.length)); System.arraycopy(sig, 0, raw, 1, 64);
+        byte[] raw = q.wire.clone(), sig = key.signTransaction(raw); System.arraycopy(sig, 0, raw, 1, 64);
         JSONObject entry = new JSONObject().put("sig", MainActivity.base58(sig)).put("expiry", q.expiry).put("wire", Listing.b64(raw));
         Listing.require(ledger.edit().putString("pending", entry.toString()).commit(), "Could not save your swap receipt.");
         broadcast(q.rpc, entry);
