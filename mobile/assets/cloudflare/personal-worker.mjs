@@ -1,279 +1,10 @@
-var __defProp = Object.defineProperty;
-var __name = (target, value) => __defProp(target, "name", { value, configurable: true });
-
-// node_modules/unenv/dist/runtime/_internal/utils.mjs
-// @__NO_SIDE_EFFECTS__
-function createNotImplementedError(name) {
-  return new Error(`[unenv] ${name} is not implemented yet!`);
-}
-__name(createNotImplementedError, "createNotImplementedError");
-
-// node_modules/unenv/dist/runtime/node/internal/perf_hooks/performance.mjs
-var _timeOrigin = globalThis.performance?.timeOrigin ?? Date.now();
-var _performanceNow = globalThis.performance?.now ? globalThis.performance.now.bind(globalThis.performance) : () => Date.now() - _timeOrigin;
-var nodeTiming = {
-  name: "node",
-  entryType: "node",
-  startTime: 0,
-  duration: 0,
-  nodeStart: 0,
-  v8Start: 0,
-  bootstrapComplete: 0,
-  environment: 0,
-  loopStart: 0,
-  loopExit: 0,
-  idleTime: 0,
-  uvMetricsInfo: {
-    loopCount: 0,
-    events: 0,
-    eventsWaiting: 0
-  },
-  detail: void 0,
-  toJSON() {
-    return this;
-  }
-};
-var PerformanceEntry = class {
-  static {
-    __name(this, "PerformanceEntry");
-  }
-  __unenv__ = true;
-  detail;
-  entryType = "event";
-  name;
-  startTime;
-  constructor(name, options) {
-    this.name = name;
-    this.startTime = options?.startTime || _performanceNow();
-    this.detail = options?.detail;
-  }
-  get duration() {
-    return _performanceNow() - this.startTime;
-  }
-  toJSON() {
-    return {
-      name: this.name,
-      entryType: this.entryType,
-      startTime: this.startTime,
-      duration: this.duration,
-      detail: this.detail
-    };
-  }
-};
-var PerformanceMark = class PerformanceMark2 extends PerformanceEntry {
-  static {
-    __name(this, "PerformanceMark");
-  }
-  entryType = "mark";
-  constructor() {
-    super(...arguments);
-  }
-  get duration() {
-    return 0;
-  }
-};
-var PerformanceMeasure = class extends PerformanceEntry {
-  static {
-    __name(this, "PerformanceMeasure");
-  }
-  entryType = "measure";
-};
-var PerformanceResourceTiming = class extends PerformanceEntry {
-  static {
-    __name(this, "PerformanceResourceTiming");
-  }
-  entryType = "resource";
-  serverTiming = [];
-  connectEnd = 0;
-  connectStart = 0;
-  decodedBodySize = 0;
-  domainLookupEnd = 0;
-  domainLookupStart = 0;
-  encodedBodySize = 0;
-  fetchStart = 0;
-  initiatorType = "";
-  name = "";
-  nextHopProtocol = "";
-  redirectEnd = 0;
-  redirectStart = 0;
-  requestStart = 0;
-  responseEnd = 0;
-  responseStart = 0;
-  secureConnectionStart = 0;
-  startTime = 0;
-  transferSize = 0;
-  workerStart = 0;
-  responseStatus = 0;
-};
-var PerformanceObserverEntryList = class {
-  static {
-    __name(this, "PerformanceObserverEntryList");
-  }
-  __unenv__ = true;
-  getEntries() {
-    return [];
-  }
-  getEntriesByName(_name, _type) {
-    return [];
-  }
-  getEntriesByType(type) {
-    return [];
-  }
-};
-var Performance = class {
-  static {
-    __name(this, "Performance");
-  }
-  __unenv__ = true;
-  timeOrigin = _timeOrigin;
-  eventCounts = /* @__PURE__ */ new Map();
-  _entries = [];
-  _resourceTimingBufferSize = 0;
-  navigation = void 0;
-  timing = void 0;
-  timerify(_fn, _options) {
-    throw createNotImplementedError("Performance.timerify");
-  }
-  get nodeTiming() {
-    return nodeTiming;
-  }
-  eventLoopUtilization() {
-    return {};
-  }
-  markResourceTiming() {
-    return new PerformanceResourceTiming("");
-  }
-  onresourcetimingbufferfull = null;
-  now() {
-    if (this.timeOrigin === _timeOrigin) {
-      return _performanceNow();
-    }
-    return Date.now() - this.timeOrigin;
-  }
-  clearMarks(markName) {
-    this._entries = markName ? this._entries.filter((e) => e.name !== markName) : this._entries.filter((e) => e.entryType !== "mark");
-  }
-  clearMeasures(measureName) {
-    this._entries = measureName ? this._entries.filter((e) => e.name !== measureName) : this._entries.filter((e) => e.entryType !== "measure");
-  }
-  clearResourceTimings() {
-    this._entries = this._entries.filter((e) => e.entryType !== "resource" || e.entryType !== "navigation");
-  }
-  getEntries() {
-    return this._entries;
-  }
-  getEntriesByName(name, type) {
-    return this._entries.filter((e) => e.name === name && (!type || e.entryType === type));
-  }
-  getEntriesByType(type) {
-    return this._entries.filter((e) => e.entryType === type);
-  }
-  mark(name, options) {
-    const entry = new PerformanceMark(name, options);
-    this._entries.push(entry);
-    return entry;
-  }
-  measure(measureName, startOrMeasureOptions, endMark) {
-    let start;
-    let end;
-    if (typeof startOrMeasureOptions === "string") {
-      start = this.getEntriesByName(startOrMeasureOptions, "mark")[0]?.startTime;
-      end = this.getEntriesByName(endMark, "mark")[0]?.startTime;
-    } else {
-      start = Number.parseFloat(startOrMeasureOptions?.start) || this.now();
-      end = Number.parseFloat(startOrMeasureOptions?.end) || this.now();
-    }
-    const entry = new PerformanceMeasure(measureName, {
-      startTime: start,
-      detail: {
-        start,
-        end
-      }
-    });
-    this._entries.push(entry);
-    return entry;
-  }
-  setResourceTimingBufferSize(maxSize) {
-    this._resourceTimingBufferSize = maxSize;
-  }
-  addEventListener(type, listener, options) {
-    throw createNotImplementedError("Performance.addEventListener");
-  }
-  removeEventListener(type, listener, options) {
-    throw createNotImplementedError("Performance.removeEventListener");
-  }
-  dispatchEvent(event) {
-    throw createNotImplementedError("Performance.dispatchEvent");
-  }
-  toJSON() {
-    return this;
-  }
-};
-var PerformanceObserver = class {
-  static {
-    __name(this, "PerformanceObserver");
-  }
-  __unenv__ = true;
-  static supportedEntryTypes = [];
-  _callback = null;
-  constructor(callback) {
-    this._callback = callback;
-  }
-  takeRecords() {
-    return [];
-  }
-  disconnect() {
-    throw createNotImplementedError("PerformanceObserver.disconnect");
-  }
-  observe(options) {
-    throw createNotImplementedError("PerformanceObserver.observe");
-  }
-  bind(fn) {
-    return fn;
-  }
-  runInAsyncScope(fn, thisArg, ...args) {
-    return fn.call(thisArg, ...args);
-  }
-  asyncId() {
-    return 0;
-  }
-  triggerAsyncId() {
-    return 0;
-  }
-  emitDestroy() {
-    return this;
-  }
-};
-var performance = globalThis.performance && "addEventListener" in globalThis.performance ? globalThis.performance : new Performance();
-
-// node_modules/@cloudflare/unenv-preset/dist/runtime/polyfill/performance.mjs
-if (!("__unenv__" in performance)) {
-  const proto = Performance.prototype;
-  for (const key of Object.getOwnPropertyNames(proto)) {
-    if (key !== "constructor" && !(key in performance)) {
-      const desc = Object.getOwnPropertyDescriptor(proto, key);
-      if (desc) {
-        Object.defineProperty(performance, key, desc);
-      }
-    }
-  }
-}
-globalThis.performance = performance;
-globalThis.Performance = Performance;
-globalThis.PerformanceEntry = PerformanceEntry;
-globalThis.PerformanceMark = PerformanceMark;
-globalThis.PerformanceMeasure = PerformanceMeasure;
-globalThis.PerformanceObserver = PerformanceObserver;
-globalThis.PerformanceObserverEntryList = PerformanceObserverEntryList;
-globalThis.PerformanceResourceTiming = PerformanceResourceTiming;
-
 // relay-v2.mjs
-import { Buffer as Buffer3 } from "node:buffer";
+import { Buffer as Buffer2 } from "node:buffer";
 
 // record.mjs
 import assert2 from "node:assert/strict";
 import { createHash, createPublicKey, verify } from "node:crypto";
-import { Buffer as Buffer2 } from "node:buffer";
+import { Buffer } from "node:buffer";
 
 // price.mjs
 import assert from "node:assert/strict";
@@ -285,14 +16,12 @@ function uint(value, label) {
   assert.ok(n >= 0n && n <= U64, label);
   return n;
 }
-__name(uint, "uint");
 function decimal(value) {
   const s = String(value);
   assert.match(s, /^(0|[1-9][0-9]{0,9})(\.[0-9]{1,28})?$/, "plain nonnegative decimal required");
   const [whole, fraction = ""] = s.split(".");
   return [BigInt(whole + fraction), 10n ** BigInt(fraction.length)];
 }
-__name(decimal, "decimal");
 function validatePrice(price) {
   const fields = { free: ["type"], fixed: ["amount", "strict", "token", "type"], margin: ["margin", "type"] }[price?.type];
   assert.ok(fields, "unsupported price model");
@@ -305,14 +34,13 @@ function validatePrice(price) {
   if (price.type === "margin") decimal(price.margin);
   return price;
 }
-__name(validatePrice, "validatePrice");
 
 // record.mjs
 var PROGRAM = "recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5";
 var MINT = "CTg3ZgYx79zrE1MteDVkmkcGniiFrK1hJ6yiabropump";
 var SEED = "neiro-kora-fees";
 var MAGIC = "NEIRO069";
-var DOMAIN = Buffer2.from("NEIRO069-MSG1\0", "ascii");
+var DOMAIN = Buffer.from("NEIRO069-MSG1\0", "ascii");
 var ALPHABET = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
 function keybytes(text) {
   assert2.equal(typeof text, "string", "public key");
@@ -325,13 +53,12 @@ function keybytes(text) {
   }
   let hex = n.toString(16);
   if (hex.length % 2) hex = "0" + hex;
-  const bytes = Buffer2.concat([Buffer2.alloc(text.match(/^1*/)[0].length), n ? Buffer2.from(hex, "hex") : Buffer2.alloc(0)]);
+  const bytes = Buffer.concat([Buffer.alloc(text.match(/^1*/)[0].length), n ? Buffer.from(hex, "hex") : Buffer.alloc(0)]);
   assert2.equal(bytes.length, 32, "public key bytes");
   return bytes;
 }
-__name(keybytes, "keybytes");
 function keystring(bytes) {
-  bytes = Buffer2.from(bytes);
+  bytes = Buffer.from(bytes);
   assert2.equal(bytes.length, 32);
   let n = BigInt("0x" + bytes.toString("hex")), s = "";
   while (n) {
@@ -342,12 +69,10 @@ function keystring(bytes) {
   while (zeros < bytes.length && bytes[zeros] === 0) zeros++;
   return "1".repeat(zeros) + s;
 }
-__name(keystring, "keystring");
 function attestationMessage(record, genesis, bodyBytes) {
-  return Buffer2.concat([DOMAIN, keybytes(record), keybytes(genesis), bodyBytes]);
+  return Buffer.concat([DOMAIN, keybytes(record), keybytes(genesis), bodyBytes]);
 }
-__name(attestationMessage, "attestationMessage");
-var little = /* @__PURE__ */ __name((b) => BigInt("0x" + Buffer2.from(b).reverse().toString("hex")), "little");
+var little = (b) => BigInt("0x" + Buffer.from(b).reverse().toString("hex"));
 var P = (1n << 255n) - 19n;
 var L = (1n << 252n) + 27742317777372353535851937790883648493n;
 var SMALL = /* @__PURE__ */ new Set([0n, 1n, P - 1n, 2707385501144840649318225287225658788936804267575313519463743609750303402022n, 55188659117513257062467267217118295137698188065244968500265048394206261417927n]);
@@ -355,29 +80,32 @@ function validPointEncoding(b) {
   const y = little(b) & (1n << 255n) - 1n;
   return y < P && !SMALL.has(y);
 }
-__name(validPointEncoding, "validPointEncoding");
 function verifyAttestation(operator, message, signature) {
-  const pub = keybytes(operator), sig = Buffer2.from(signature);
+  const pub = keybytes(operator), sig = Buffer.from(signature);
   if (sig.length !== 64 || little(sig.subarray(32)) >= L || !validPointEncoding(pub) || !validPointEncoding(sig.subarray(0, 32))) return false;
-  return verify(null, message, createPublicKey({ key: Buffer2.concat([Buffer2.from("302a300506032b6570032100", "hex"), pub]), format: "der", type: "spki" }), sig);
+  return verify(null, message, createPublicKey({ key: Buffer.concat([Buffer.from("302a300506032b6570032100", "hex"), pub]), format: "der", type: "spki" }), sig);
 }
-__name(verifyAttestation, "verifyAttestation");
-function recordAddress(operator) {
-  return keystring(createHash("sha256").update(Buffer2.concat([
+function nodeSeed(node) {
+  const raw = keybytes(node);
+  assert2.equal(keystring(raw), node, "canonical node key");
+  assert2.ok(validPointEncoding(raw), "invalid node key");
+  return createHash("sha256").update("npn-node-v7:").update(raw).digest("hex").slice(0, 32);
+}
+function recordAddress(operator, node = void 0) {
+  const seed = node === void 0 ? SEED : nodeSeed(node);
+  return keystring(createHash("sha256").update(Buffer.concat([
     keybytes(operator),
-    Buffer2.from(SEED),
+    Buffer.from(seed),
     keybytes(PROGRAM)
   ])).digest());
 }
-__name(recordAddress, "recordAddress");
 function readRecord(record, account, expectedGenesis) {
   assert2.ok(account && account.owner === PROGRAM && account.executable === false, "owner/account");
   assert2.equal(account.data?.[1], "base64", "encoding");
-  const data = Buffer2.from(account.data[0], "base64");
+  const data = Buffer.from(account.data[0], "base64");
   assert2.equal(data.length, 733, "size");
   assert2.equal(data[0], 1, "record version");
   const authority = keystring(data.subarray(1, 33));
-  assert2.equal(record, recordAddress(authority), "seeded address");
   assert2.equal(data.subarray(33, 41).toString(), MAGIC, "format");
   const length = data.readUInt16LE(41), end = 43 + length;
   assert2.ok(length > 0 && end + 64 <= data.length, "signed body length; unsigned listings unsupported");
@@ -385,9 +113,14 @@ function readRecord(record, account, expectedGenesis) {
   const bytes = data.subarray(43, end), sig = data.subarray(end, end + 64);
   assert2.ok(verifyAttestation(authority, attestationMessage(record, expectedGenesis, bytes), sig), "invalid operator attestation");
   const body = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
-  assert2.ok(body.v === 6 || body.v === 5, "signed schema; v5 or v6 required");
-  const expectedKeys = body.v === 6 ? ["genesis", "mint", "operator", "oracle", "payment", "price", "url", "v"] : ["anchor_blockhash", "anchor_slot", "genesis", "mint", "operator", "oracle", "payment", "price", "url", "v"];
-  assert2.deepEqual(Object.keys(body).sort(), expectedKeys, "signed fields");
+  assert2.ok([5, 6, 7].includes(body.v), "unsupported signed schema");
+  const expectedKeys = body.v !== 5 ? ["genesis", "mint", "operator", "oracle", "payment", "price", "url", "v"] : ["anchor_blockhash", "anchor_slot", "genesis", "mint", "operator", "oracle", "payment", "price", "url", "v"];
+  if (body.v === 7) {
+    expectedKeys.push("node");
+    assert2.notEqual(body.node, authority, "separate installation key required");
+  }
+  assert2.deepEqual(Object.keys(body).sort(), expectedKeys.sort(), "signed fields");
+  assert2.equal(record, recordAddress(authority, body.node), "seeded address");
   if (body.v === 5) {
     assert2.ok(Number.isSafeInteger(body.anchor_slot) && body.anchor_slot >= 0, "anchor_slot integer");
     keybytes(body.anchor_blockhash);
@@ -399,11 +132,13 @@ function readRecord(record, account, expectedGenesis) {
   keybytes(body.payment);
   keybytes(expectedGenesis);
   const url = new URL(body.url);
+  if (body.v === 7 && url.pathname.startsWith("/n/")) {
+    assert2.equal(url.pathname, "/n/" + body.node, "node URL mismatch");
+  }
   assert2.ok((url.protocol === "https:" || body.url === "http://127.0.0.1:18080/") && !url.username && !url.password && !url.search && !url.hash, "public URL");
   assert2.equal(url.href, body.url, "normalized URL");
   return body;
 }
-__name(readRecord, "readRecord");
 
 // relay-v2.mjs
 function nodeRoute(path, origin) {
@@ -417,25 +152,53 @@ function nodeRoute(path, origin) {
   }
   return { node, connect: !!match[1], origin, publicUrl: origin + "/n/" + node, sessionKey: "n:" + node };
 }
-__name(nodeRoute, "nodeRoute");
 function nodeAuth(frame, target, nonce) {
   if (!frame || frame.type !== "auth" || frame.node !== target.node || frame.payer === target.node) return false;
   try {
     if (keystring(keybytes(frame.payer)) !== frame.payer) return false;
-    const message = Buffer3.concat([Buffer3.from([255]), Buffer3.from(["NPN-Relay/2", target.origin, target.node, frame.payer, nonce].join("\n"))]);
+    const message = Buffer2.concat([Buffer2.from([255]), Buffer2.from(["NPN-Relay/2", target.origin, target.node, frame.payer, nonce].join("\n"))]);
     return [[frame.node, frame.nodeSignature], [frame.payer, frame.walletSignature]].every(([key, signature]) => {
       if (typeof signature !== "string" || signature.length !== 88) return false;
-      const bytes = Buffer3.from(signature, "base64");
+      const bytes = Buffer2.from(signature, "base64");
       return bytes.length === 64 && bytes.toString("base64") === signature && verifyAttestation(key, message, bytes);
     });
   } catch {
     return false;
   }
 }
-__name(nodeAuth, "nodeAuth");
 
 // cloudflare/worker.mjs
 import { DurableObject } from "cloudflare:workers";
+
+// listing.mjs
+function listingQuery(payer, publicUrl) {
+  const url = new URL(publicUrl);
+  const node = nodeRoute(url.pathname, url.origin)?.node;
+  const addresses = [recordAddress(payer)];
+  if (node) addresses.unshift(recordAddress(payer, node));
+  const options = { encoding: "base64", commitment: "finalized" };
+  const method = node ? "getMultipleAccounts" : "getAccountInfo";
+  return { addresses, method, params: [node ? addresses : addresses[0], options] };
+}
+function matchesAccount(address, account, genesis, payer, publicUrl) {
+  if (!Number.isSafeInteger(account?.lamports) || account.lamports <= 0) return false;
+  try {
+    const listing = readRecord(address, account, genesis);
+    return listing.operator === payer && listing.payment === payer && listing.url === publicUrl;
+  } catch {
+    return false;
+  }
+}
+function matchesListing(query, result, genesis, payer, publicUrl) {
+  const accounts = query.addresses.length === 1 ? [result?.value] : result?.value;
+  if (!Number.isSafeInteger(result?.context?.slot) || !Array.isArray(accounts) || accounts.length !== query.addresses.length || accounts.some((value) => value === void 0)) {
+    throw Error("Incomplete registry response");
+  }
+  const index = accounts.findIndex((account) => account !== null);
+  return index >= 0 && matchesAccount(query.addresses[index], accounts[index], genesis, payer, publicUrl);
+}
+
+// cloudflare/worker.mjs
 var GENESIS = "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
 var DEFAULT_LISTING_CACHE_MS = 6e4;
 var STALE_GRACE_MS = 12e4;
@@ -451,7 +214,7 @@ var SEC_HEADERS = {
   "x-content-type-options": "nosniff",
   "strict-transport-security": "max-age=31536000; includeSubDomains"
 };
-var json = /* @__PURE__ */ __name((body, status = 200) => Response.json(body, { status, headers: SEC_HEADERS }), "json");
+var json = (body, status = 200) => Response.json(body, { status, headers: SEC_HEADERS });
 var genesisCache = /* @__PURE__ */ new Map();
 var genesisInFlight = /* @__PURE__ */ new Map();
 var listingCache = /* @__PURE__ */ new Map();
@@ -460,13 +223,11 @@ function invalidateListing(payer) {
   const prefix = payer + "\0";
   for (const key of listingCache.keys()) if (key.startsWith(prefix)) listingCache.delete(key);
 }
-__name(invalidateListing, "invalidateListing");
 function parseCacheMs(raw, fallback = DEFAULT_LISTING_CACHE_MS) {
   if (raw === void 0 || raw === null || raw === "") return fallback;
   const n = Number(raw);
   return Number.isSafeInteger(n) && n >= 0 && n <= 3e5 ? n : fallback;
 }
-__name(parseCacheMs, "parseCacheMs");
 function parseRpcEndpoints(raw) {
   const list = String(raw || "").split(",").map((s) => s.trim()).filter(Boolean);
   const valid = [];
@@ -480,7 +241,15 @@ function parseRpcEndpoints(raw) {
   if (!valid.length) throw Error("Configure HTTPS REGISTRY_RPC");
   return valid;
 }
-__name(parseRpcEndpoints, "parseRpcEndpoints");
+function supportsDeviceListings(env) {
+  if (env.PERSONAL) return true;
+  try {
+    parseRpcEndpoints(env.TRITON_MAINNET_RPC || env.REGISTRY_RPC);
+    return true;
+  } catch {
+    return false;
+  }
+}
 async function readBoundedBytes(stream, limit) {
   if (!stream) throw Error("Missing body");
   const reader = stream.getReader();
@@ -509,7 +278,6 @@ async function readBoundedBytes(stream, limit) {
   }
   return out;
 }
-__name(readBoundedBytes, "readBoundedBytes");
 async function rpcCall(endpoint, method, params, fetcher) {
   const res = await fetcher(endpoint, {
     method: "POST",
@@ -525,7 +293,6 @@ async function rpcCall(endpoint, method, params, fetcher) {
   if (reply2.error || reply2.id !== 1 || !Object.hasOwn(reply2, "result")) throw Error("Incomplete registry response");
   return reply2.result;
 }
-__name(rpcCall, "rpcCall");
 async function ensureGenesis(endpoint, fetcher) {
   const until = genesisCache.get(endpoint) || 0;
   if (Date.now() < until) return;
@@ -541,7 +308,6 @@ async function ensureGenesis(endpoint, fetcher) {
   }
   return pending;
 }
-__name(ensureGenesis, "ensureGenesis");
 async function isListed(env, payer, publicUrl, fetcher = fetch, session = "") {
   const cacheMs = parseCacheMs(env.LISTING_CACHE_MS, DEFAULT_LISTING_CACHE_MS);
   const key = payer + "\0" + publicUrl + (session ? "\0" + session : "");
@@ -550,7 +316,7 @@ async function isListed(env, payer, publicUrl, fetcher = fetch, session = "") {
   if (cached && cached.until > now) return true;
   const existing = listingInFlight.get(key);
   if (existing) return existing;
-  const storePositive = /* @__PURE__ */ __name(() => {
+  const storePositive = () => {
     if (cacheMs <= 0) return;
     if (listingCache.size >= 16384) {
       const ts2 = Date.now();
@@ -559,10 +325,11 @@ async function isListed(env, payer, publicUrl, fetcher = fetch, session = "") {
     }
     const ts = Date.now();
     listingCache.set(key, { until: ts + cacheMs, staleUntil: ts + cacheMs + STALE_GRACE_MS });
-  }, "storePositive");
+  };
   const job = (async () => {
     let lastError;
-    if (env.REGISTRY?.publicListed) {
+    const query = listingQuery(payer, publicUrl);
+    if (env.REGISTRY?.publicListed && (query.addresses.length === 1 || !supportsDeviceListings(env))) {
       try {
         const ok = await env.REGISTRY.publicListed(payer, publicUrl) === true;
         if (ok) storePositive();
@@ -573,24 +340,11 @@ async function isListed(env, payer, publicUrl, fetcher = fetch, session = "") {
       }
     }
     const endpoints = parseRpcEndpoints(env.TRITON_MAINNET_RPC || env.REGISTRY_RPC);
-    const address = recordAddress(payer);
     for (const endpoint of endpoints) {
       try {
         await ensureGenesis(endpoint, fetcher);
-        const result = await rpcCall(endpoint, "getAccountInfo", [address, { commitment: "finalized", encoding: "base64" }], fetcher);
-        if (!Number.isSafeInteger(result?.context?.slot) || !Object.hasOwn(result, "value")) throw Error("Incomplete registry response");
-        const account = result.value;
-        if (!account || !Number.isSafeInteger(account.lamports) || account.lamports <= 0) {
-          listingCache.delete(key);
-          return false;
-        }
-        let ok = false;
-        try {
-          const listing = readRecord(address, account, GENESIS);
-          ok = listing.operator === payer && listing.payment === payer && listing.url === publicUrl;
-        } catch {
-          ok = false;
-        }
+        const result = await rpcCall(endpoint, query.method, query.params, fetcher);
+        const ok = matchesListing(query, result, GENESIS, payer, publicUrl);
         if (ok) storePositive();
         else listingCache.delete(key);
         return ok;
@@ -598,7 +352,7 @@ async function isListed(env, payer, publicUrl, fetcher = fetch, session = "") {
         lastError = err;
       }
     }
-    if (cached && cached.staleUntil > Date.now()) {
+    if (query.addresses.length === 1 && cached && cached.staleUntil > Date.now()) {
       console.warn("Registry RPC transient failure; serving positive listing within grace window");
       return true;
     }
@@ -610,7 +364,6 @@ async function isListed(env, payer, publicUrl, fetcher = fetch, session = "") {
   listingInFlight.set(key, job);
   return job;
 }
-__name(isListed, "isListed");
 function personalHostname(url) {
   if (url.protocol !== "https:" || url.username || url.password || url.port || url.search || url.hash) return null;
   const host = url.hostname;
@@ -618,7 +371,6 @@ function personalHostname(url) {
   if (host.length > 253 || labels.length < 2 || !/^[a-z][a-z0-9-]*$/.test(labels.at(-1)) || !labels.every((l) => /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/.test(l)) || /(^|\.)(localhost|local|internal|onion|invalid|test|example|arpa)$/.test(host)) return null;
   return host;
 }
-__name(personalHostname, "personalHostname");
 function parseTarget(url, env) {
   const host = env.PERSONAL ? personalHostname(url) : env.PUBLIC_HOST || (/^[a-z0-9-]+\.[a-z0-9-]+\.workers\.dev$/.test(url.hostname) ? url.hostname : "");
   if (url.protocol !== "https:" || url.hostname !== host || url.search) return null;
@@ -640,7 +392,6 @@ function parseTarget(url, env) {
     return null;
   }
 }
-__name(parseTarget, "parseTarget");
 var worker_default = {
   async fetch(req, env) {
     const url = new URL(req.url);
@@ -654,7 +405,9 @@ var worker_default = {
       }
       return json({ protocol: "npn-relay/1", operator: target.payer });
     }
-    if (target.node && req.method === "GET" && !target.connect) return json({ protocol: "npn-relay/2", node: target.node });
+    if (target.node && req.method === "GET" && !target.connect) {
+      return json({ protocol: "npn-relay/2", node: target.node, listingVersion: supportsDeviceListings(env) ? 7 : 6 });
+    }
     if (req.method === "OPTIONS" && !target.connect) {
       return new Response(null, { status: 204, headers: {
         "access-control-allow-origin": "*",
@@ -672,9 +425,6 @@ var worker_default = {
   }
 };
 var OperatorRelay = class extends DurableObject {
-  static {
-    __name(this, "OperatorRelay");
-  }
   constructor(ctx, env) {
     super(ctx, env);
     this.pending = /* @__PURE__ */ new Map();
@@ -758,8 +508,8 @@ var OperatorRelay = class extends DurableObject {
         if (!listed) {
           return json({ error: "No active mainnet listing" }, 404);
         }
-      } catch (err) {
-        console.warn("Registry check failed", err?.message || err?.name);
+      } catch {
+        console.warn("Registry check failed");
         return json({ error: "Unable to verify mainnet listing" }, 503);
       }
     }
@@ -777,10 +527,8 @@ var OperatorRelay = class extends DurableObject {
       const body = await reply2.json();
       if (!reply2.ok || body.error || !Object.hasOwn(body, "result")) throw Error("Listing unavailable");
       if (body.result === null) return false;
-      const acct = body.result;
-      if (!Number.isSafeInteger(acct.lamports) || acct.lamports <= 0) return false;
-      const listing = readRecord(recordAddress(target.payer), acct, GENESIS);
-      return listing.operator === target.payer && listing.payment === target.payer && listing.url === target.publicUrl;
+      const { addresses } = listingQuery(target.payer, target.publicUrl);
+      return addresses.some((address) => matchesAccount(address, body.result, GENESIS, target.payer, target.publicUrl));
     })();
     const entry = { ws, publicUrl: target.publicUrl, until: Date.now() + 15e3, result };
     this.listingCheck = entry;
@@ -796,11 +544,11 @@ var OperatorRelay = class extends DurableObject {
   forward(ws, body, timeout = 105e3) {
     const ticket = crypto.randomUUID();
     return new Promise((resolve) => {
-      const done = /* @__PURE__ */ __name((reply2) => {
+      const done = (reply2) => {
         clearTimeout(timer);
         this.pending.delete(ticket);
         resolve(reply2?.jsonrpc === "2.0" && reply2.id === body.id ? json(reply2) : json({ error: "Operator disconnected or timed out" }, 503));
-      }, "done");
+      };
       const timer = setTimeout(() => done(null), timeout);
       this.pending.set(ticket, { done, ws });
       try {
@@ -916,9 +664,6 @@ var OperatorRelay = class extends DurableObject {
 
 // cloudflare/personal.mjs
 var OperatorRelay2 = class extends OperatorRelay {
-  static {
-    __name(this, "OperatorRelay");
-  }
   constructor(ctx, env) {
     super(ctx, { ...env, PERSONAL: true, ADMISSION: "wallet" });
     ctx.blockConcurrencyWhile(async () => {
@@ -947,14 +692,11 @@ var OperatorRelay2 = class extends OperatorRelay {
     await this.ctx.storage.put("walletRouteRetired", true);
   }
 };
-var reply = /* @__PURE__ */ __name((value, status = 200) => Response.json(value, {
+var reply = (value, status = 200) => Response.json(value, {
   status,
   headers: { "cache-control": "no-store", "referrer-policy": "no-referrer" }
-}), "reply");
+});
 var PersonalOwner = class {
-  static {
-    __name(this, "PersonalOwner");
-  }
   constructor(ctx, env = {}) {
     this.storage = ctx.storage;
     this.env = env;
@@ -1030,7 +772,7 @@ var personal_default = {
 const link=location.origin+'/#'+code;history.replaceState(null,'','/');
 const text=document.getElementById('message');text.textContent='On a Seeker, open NPN Kora. Over SSH, paste this link into the terminal that runs your operator.';
 const a=document.getElementById('android');a.hidden=!/Android/i.test(navigator.userAgent);a.href='intent://pair#Intent;scheme=npnkora;package=com.neiropay.seeker;S.link='+encodeURIComponent(link)+';end';
-const b=document.getElementById('copy');b.hidden=false;b.onclick=async()=>{try{await navigator.clipboard.writeText(link);text.textContent='Setup link copied.'}catch{text.textContent='Copy the original setup link from your deploy log.'}};}<\/script></html>`,
+const b=document.getElementById('copy');b.hidden=false;b.onclick=async()=>{try{await navigator.clipboard.writeText(link);text.textContent='Setup link copied.'}catch{text.textContent='Copy the original setup link from your deploy log.'}};}</script></html>`,
         { headers: {
           "content-type": "text/html; charset=utf-8",
           "cache-control": "no-store",
@@ -1072,7 +814,7 @@ const b=document.getElementById('copy');b.hidden=false;b.onclick=async()=>{try{a
       if (node !== target.node) {
         if (node || !wallet) return reply({ error: "Unknown node" }, 404);
         const socket = target.connect && req.method === "GET" && req.headers.get("Upgrade")?.toLowerCase() === "websocket";
-        if (!socket) return reply({ protocol: "npn-relay/2", node: target.node, requiresLegacyWallet: wallet }, 409);
+        if (!socket) return reply({ protocol: "npn-relay/2", node: target.node, listingVersion: 7, requiresLegacyWallet: wallet }, 409);
       }
       return worker_default.fetch(req, { ...env, PERSONAL: true, ADMISSION: "wallet", LIMIT: void 0 });
     }

@@ -1,7 +1,7 @@
 use anyhow::{anyhow, ensure, Result};
 use async_trait::async_trait;
 use jni::{objects::{GlobalRef, JByteArray, JObject, JValue}, JNIEnv, JavaVM};
-use solana_keychain::{PrivySigner, SignerError, SolanaSigner, TransactionSigner, SignTransactionResult};
+use solana_keychain::{SignerError, SolanaSigner, TransactionSigner, SignTransactionResult};
 use solana_sdk::transaction::VersionedTransaction;
 use kora_lib::signer::SignerPool;
 use zeroize::Zeroizing;
@@ -82,7 +82,7 @@ impl Wallet {
     pub async fn into_pool(mut self) -> Result<SignerPool> {
         if let Some(config) = self.remote.take() {
             let signer = crate::privy::connect(config, Some(self.address)).await?;
-            return Ok(SignerPool::from_transaction_wallet(Arc::new(PrivyWallet { signer, wallet: self })));
+            return Ok(SignerPool::from_transaction_wallet(Arc::new(RemoteWallet { signer, wallet: self })));
         }
         Ok(SignerPool::from_wallet(Arc::new(self)))
     }
@@ -114,13 +114,13 @@ impl SolanaSigner for Wallet {
     }
 }
 
-struct PrivyWallet {
-    signer: PrivySigner,
+struct RemoteWallet {
+    signer: Box<dyn TransactionSigner>,
     wallet: Wallet,
 }
 
 #[async_trait]
-impl SolanaSigner for PrivyWallet {
+impl SolanaSigner for RemoteWallet {
     fn pubkey(&self) -> Pubkey { self.wallet.address }
     async fn is_available(&self) -> bool { self.signer.is_available().await }
     async fn sign_message(&self, _: &[u8]) -> Result<Signature, SignerError> {
@@ -129,10 +129,10 @@ impl SolanaSigner for PrivyWallet {
 }
 
 #[async_trait]
-impl TransactionSigner for PrivyWallet {
+impl TransactionSigner for RemoteWallet {
     async fn sign_transaction(&self, tx: &mut VersionedTransaction) -> Result<SignTransactionResult, SignerError> {
         let result = self.signer.sign_transaction(tx).await
-            .map_err(|_| SignerError::SigningFailed("Privy declined transaction signing".into()))?;
+            .map_err(|_| SignerError::SigningFailed("Remote wallet declined transaction signing".into()))?;
         let sig = match &result { SignTransactionResult::Complete((_, sig)) | SignTransactionResult::Partial((_, sig)) => sig };
         let mut env = self.wallet.inner.vm.attach_current_thread()
             .map_err(|_| SignerError::SigningFailed("Could not attach the operator journal".into()))?;

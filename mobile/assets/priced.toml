@@ -11,7 +11,7 @@ global_rate_limit = 10
 enabled = false
 fail_if_transaction_size_overflow = true
 [kora.cache]
-enabled = false
+enabled = true
 url = "redis://localhost:6379"
 default_ttl = 300
 account_ttl = 60

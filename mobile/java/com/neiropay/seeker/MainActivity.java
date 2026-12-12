@@ -21,23 +21,19 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
-import java.security.KeyFactory;
 import java.security.KeyStore;
 import java.security.SecureRandom;
-import java.security.Signature;
-import java.security.spec.X509EncodedKeySpec;
 import java.util.Arrays;
 import java.util.Locale;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.concurrent.Future;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private SharedPreferences prefs;
     private MainScreenState uiState;
-    private boolean readingBalance;
+    private boolean readingBalance, syncingEarnings, earningsDirty;
     private boolean removingRelay;
     private String publishedUrl;
     private boolean balanceRefreshRequested = true;
@@ -49,9 +45,12 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private JSONObject saved = new JSONObject();
     private boolean starting, stopRequested, restartForSettings;
     private long runChange;
-    private boolean polling = false, resumed = false, verifying = false;
+    private boolean readingStatus, statusDirty, resumed, verifying;
+    private android.os.FileObserver statusObserver;
+    private AccountWatch balanceWatch;
+    private String watchedPayer = "", watchedEndpoint = "";
+    private int watchGeneration;
     private boolean checkingReceipt;
-    private long nextReceiptCheck;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private final ExecutorService io = Executors.newCachedThreadPool();
 
@@ -133,7 +132,51 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         });
     }
 
-    private void refreshSoon() { balanceRefreshRequested = true; }
+    private void refreshSoon() {
+        balanceRefreshRequested = true;
+        if (resumed) scheduleStatus();
+    }
+
+    private void scheduleStatus() {
+        // Coalesce bursts without postponing UI updates on a busy account.
+        if (!ui.hasCallbacks(tick)) ui.postDelayed(tick, 80);
+    }
+
+    private void stopBalanceWatch() {
+        watchGeneration++;
+        if (balanceWatch != null) balanceWatch.close();
+        balanceWatch = null;
+        watchedPayer = watchedEndpoint = "";
+    }
+
+    private void watchBalance(String payer, String endpoint) {
+        if (payer.equals(watchedPayer) && endpoint.equals(watchedEndpoint)) return;
+        stopBalanceWatch();
+        if (payer.isEmpty() || endpoint.isEmpty()) return;
+        watchedPayer = payer;
+        watchedEndpoint = endpoint;
+        int generation = watchGeneration;
+        io.execute(() -> {
+            try {
+                String ata = Engine.feeAddress(Listing.key(payer));
+                ListingRecord records = new ListingRecord(RelayIdentity.get(this).id, payer, "");
+                ui.post(() -> {
+                    if (!resumed || generation != watchGeneration) return;
+                    balanceWatch = new AccountWatch(endpoint, "confirmed", new AccountWatch.Listener() {
+                        private void reconcile() {
+                            ui.post(() -> {
+                                if (resumed && generation == watchGeneration) refreshSoon();
+                            });
+                        }
+                        @Override public void status(boolean ready) { if (ready) reconcile(); }
+                        @Override public void changed(String account, boolean removed) { reconcile(); }
+                    }, payer, ata, records.deviceRecord, records.legacyRecord);
+                });
+            } catch (Exception unavailable) {
+                // A manual refresh still reads the latest balances through HTTPS.
+            }
+        });
+    }
 
     @Override
     public void onCreate(Bundle b) {
@@ -159,6 +202,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         getSharedPreferences("wallet-association", 0).edit().clear().apply();
         secret = saved.optString("peer", "");
         advanced = saved.optString("advanced", "");
+        // Existing encrypted profiles migrate on read. Persist on the next settings save.
+        if (!advanced.isEmpty()) advanced = Engine.managedCachePolicy(advanced);
 
         uiState = new MainScreenState();
         uiState.setOfficialRelease(BuildTrust.isOfficialRelease(this));
@@ -436,7 +481,12 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     }
 
     private void saveAdvanced(String toml) {
-        if (toml == null || toml.equals(advanced)) return;
+        if (toml == null) return;
+        if (!toml.isEmpty()) toml = Engine.managedCachePolicy(toml);
+        if (toml.equals(advanced)) {
+            uiState.setCustomToml(advanced);
+            return;
+        }
         try {
             JSONObject next = new JSONObject(saved.toString()).put("mainnetSchema", 1).put("advanced", toml);
             SettingsVault.save(prefs, next);
@@ -508,6 +558,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         uiState.setSetupActionLabel("");
         try {
             startService(new Intent(this, OperatorService.class).setAction(OperatorService.STOP));
+            scheduleStatus();
         } catch (RuntimeException e) {
             stopRequested = false;
             note("Couldn’t stop the operator. Try again.");
@@ -712,7 +763,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             long change = runChange;
             startForegroundService(i);
             starting = true;
-            ui.postDelayed(() -> { if (runChange == change) starting = false; }, 3500);
+            ui.postDelayed(() -> { if (runChange == change) { starting = false; scheduleStatus(); } }, 3500);
             uiState.setStatusHeadline("Starting…");
             uiState.setStatusSubtitle("Connecting to mainnet.");
             uiState.setTransitioning(true);
@@ -794,19 +845,29 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         });
     }
 
-    private static boolean verifyRecordSignature(byte[] address, byte[] recordBytes, byte[] raw, int n) throws Exception {
-        if (n <= 0 || 107 + n > raw.length) return false;
-        for (int i = 107 + n; i < raw.length; i++) if (raw[i] != 0) return false;
-        byte[] prefix = Base64.decode("MCowBQYDK2VwAyEA", Base64.DEFAULT);
-        byte[] spki = Arrays.copyOf(prefix, 44);
-        System.arraycopy(address, 0, spki, 12, 32);
-        Signature verifier = Signature.getInstance("Ed25519");
-        verifier.initVerify(KeyFactory.getInstance("Ed25519").generatePublic(new X509EncodedKeySpec(spki)));
-        verifier.update(Listing.bytes("NEIRO069-MSG1\0"));
-        verifier.update(recordBytes);
-        verifier.update(Listing.key(OperatorKey.MAINNET));
-        verifier.update(raw, 43, n);
-        return verifier.verify(raw, 43 + n, 64);
+    private void syncEarnings(String endpoint, String payer) {
+        if (syncingEarnings) {
+            earningsDirty = true;
+            return;
+        }
+        syncingEarnings = true;
+        earningsDirty = false;
+        io.execute(() -> {
+            String amount = null;
+            try {
+                Earnings tracker = Earnings.get(this);
+                try { tracker.sync(endpoint, payer); } catch (Exception offline) { /* Use the settled ledger. */ }
+                amount = tracker.display(payer) + " NEIRO";
+            } catch (Exception unavailable) { /* A later receipt or a manual refresh retries the ledger. */ }
+            String settled = amount;
+            ui.post(() -> {
+                syncingEarnings = false;
+                if (isDestroyed() || !resumed || !payer.equals(operatorInfo().optString("payer"))) return;
+                if (settled != null) uiState.setNeiroEarned(settled);
+                refreshActivity(false);
+                if (earningsDirty && !savedRpc().isEmpty()) syncEarnings(savedRpc(), payer);
+            });
+        });
     }
 
     private void readBalance(boolean userPull) {
@@ -819,28 +880,19 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             return;
         }
         if (readingBalance) {
+            balanceRefreshRequested = true;
             if (userPull) uiState.setRefreshingBalances(true);
             return;
         }
         readingBalance = true;
         if (userPull) uiState.setRefreshingBalances(true);
         balanceRefreshRequested = false;
+        syncEarnings(endpoint, pub);
 
         io.execute(() -> {
-            String sol = "Unavailable", held = "Unavailable", earned = "Unavailable";
+            String sol = "Unavailable", held = "Unavailable";
             Boolean listed = null;
             String verifiedUrl = "";
-
-            // Run Earnings.sync concurrently with the batched account query
-            Future<String> earnedFuture = io.submit(() -> {
-                try {
-                    Earnings tracker = Earnings.get(MainActivity.this);
-                    tracker.sync(endpoint, pub);
-                    return tracker.display(pub) + " NEIRO";
-                } catch (Exception ignored) {
-                    return "Unavailable";
-                }
-            });
 
             boolean batchedOk = false;
             try {
@@ -849,11 +901,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 String ata = Engine.feeAddress(payerBytes);
                 Listing entry = new Listing(this, endpoint, info.optString("url"), info.optString("probeUrl", info.optString("url")), credential, pub);
 
-                JSONArray keys = new JSONArray().put(pub).put(ata).put(entry.record);
+                JSONArray keys = new JSONArray().put(pub).put(ata).put(entry.records.deviceRecord).put(entry.records.legacyRecord);
                 JSONObject opts = new JSONObject().put("encoding", "base64").put("commitment", "confirmed");
                 JSONArray accounts = ((JSONObject) Chain.call(endpoint, "getMultipleAccounts", new JSONArray().put(keys).put(opts))).getJSONArray("value");
 
-                if (accounts.length() == 3) {
+                if (accounts.length() == 4) {
                     // 0: SOL balance
                     long lamports = accounts.isNull(0) ? 0L : accounts.getJSONObject(0).getLong("lamports");
                     sol = TransferQuote.units(lamports, 9) + " SOL";
@@ -879,32 +931,9 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         }
                     }
 
-                    // 2: Listing Record PDA
-                    if (accounts.isNull(2)) {
-                        listed = false;
-                    } else {
-                        JSONObject recAcct = accounts.getJSONObject(2);
-                        if (Listing.PROGRAM.equals(recAcct.optString("owner")) && !recAcct.optBoolean("executable")) {
-                            byte[] raw = Base64.decode(recAcct.getJSONArray("data").getString(0), Base64.DEFAULT);
-                            if (raw.length == 733 && raw[0] == 1 && Arrays.equals(entry.address, Arrays.copyOfRange(raw, 1, 33))) {
-                                listed = recAcct.getLong("lamports") > 0;
-                                int n = (raw[41] & 255) | ((raw[42] & 255) << 8);
-                                try {
-                                    if (Arrays.equals(Listing.bytes("NEIRO069"), Arrays.copyOfRange(raw, 33, 41))
-                                        && verifyRecordSignature(entry.address, entry.recordBytes, raw, n)) {
-                                        JSONObject body = new JSONObject(new String(raw, 43, n, StandardCharsets.UTF_8));
-                                        boolean valid = (body.optInt("v") == 6 || body.optInt("v") == 5)
-                                            && entry.url.equals(body.optString("url"))
-                                            && pub.equals(body.optString("operator"))
-                                            && pub.equals(body.optString("payment"))
-                                            && OperatorKey.MAINNET.equals(body.optString("genesis"))
-                                            && Chain.NEIRO.equals(body.optString("mint"));
-                                        if (valid) verifiedUrl = entry.url;
-                                    }
-                                } catch (Exception ignored) {}
-                            }
-                        }
-                    }
+                    ListingRecord.Verified current = entry.records.select(accounts, 2);
+                    listed = current != null;
+                    if (listed && entry.url.equals(current.body.getString("url"))) verifiedUrl = entry.url;
                     batchedOk = true;
                 }
             } catch (Exception ignored) {}
@@ -925,48 +954,51 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 } catch (Exception ignored) {}
             }
 
-            try {
-                earned = earnedFuture.get(15, java.util.concurrent.TimeUnit.SECONDS);
-            } catch (Exception ignored) {}
-
-            final String solText = sol, heldText = held, earnedText = earned;
+            final String solText = sol, heldText = held;
             final Boolean canLeave = listed;
             final String chainUrl = verifiedUrl;
             ui.post(() -> {
                 readingBalance = false;
+                if (balanceRefreshRequested && resumed) scheduleStatus();
                 uiState.setRefreshingBalances(false);
-                if (isDestroyed() || !pub.equals(operatorInfo().optString("payer"))) return;
+                if (isDestroyed() || !pub.equals(operatorInfo().optString("payer")) || !endpoint.equals(savedRpc())) return;
                 uiState.setSolBalance(solText);
-                uiState.setNeiroEarned(earnedText);
                 uiState.setNeiroWithdrawable(heldText);
                 uiState.setPayerAddress(pub);
                 uiState.setStorageProtection(info.optString("storage"));
                 if (canLeave != null) {
+                    boolean changed = !chainUrl.equals(publishedUrl);
                     publishedUrl = chainUrl;
                     uiState.setCanLeave(canLeave);
+                    if (changed && resumed) scheduleStatus();
                 }
-                refreshActivity(false);
             });
         });
     }
 
+    private final Runnable receiptRetry = () -> { if (resumed) scheduleStatus(); };
+
     private void refreshReceipt(JSONObject info) {
-        long now = SystemClock.elapsedRealtime();
-        if (savedRpc().isEmpty() || checkingReceipt || now < nextReceiptCheck) return;
+        if (savedRpc().isEmpty() || checkingReceipt) return;
+        ui.removeCallbacks(receiptRetry);
         checkingReceipt = true;
-        nextReceiptCheck = now + 3500;
         String endpoint = savedRpc(), credential = secret;
         io.execute(() -> {
             boolean complete = false;
             try {
                 Listing entry = new Listing(this, endpoint, info.optString("url"), info.optString("probeUrl", info.optString("url")), credential, info.getString("payer"));
                 entry.recover(false);
+                if (entry.journal.contains("pending")) entry.awaitReceipt();
                 complete = !entry.journal.contains("pending");
             } catch (Exception ignored) {}
             final boolean refreshed = complete;
             ui.post(() -> {
                 checkingReceipt = false;
-                if (isDestroyed() || !resumed || !refreshed) return;
+                if (isDestroyed() || !resumed) return;
+                if (!refreshed) {
+                    ui.postDelayed(receiptRetry, 4000);
+                    return;
+                }
                 refreshSoon();
                 if (servicePresent()) startService(new Intent(this, OperatorService.class).setAction(OperatorService.RECHECK));
             });
@@ -1260,125 +1292,133 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         @Override
         public void run() {
             if (!resumed) return;
-            if (!polling) {
-                polling = true;
-                String token = secret;
-                long change = runChange;
-                io.execute(() -> {
-                    String version = null, file = "";
-                    try { version = Rpc.call("getVersion", token, 800).getString("version"); } catch (Exception ignored) {}
-                    try { file = new String(Files.readAllBytes(OperatorService.statusFile(MainActivity.this).toPath()), StandardCharsets.UTF_8); } catch (Exception ignored) {}
-                    final String v = version, f = file;
-                    ui.post(() -> {
-                        polling = false;
-                        if (!resumed || change != runChange) return;
-                        boolean present = servicePresent();
-                        if (!present) {
-                            stopRequested = false;
-                            if (restartForSettings) {
-                                restartForSettings = false;
-                                autoSetup = true;
-                                startNode();
-                                return;
-                            }
-                        }
-                        boolean stopping = present && (stopRequested || (f.equals("Stopped") && !starting));
-                        boolean runningService = present && !stopping && f.equals("Running");
-                        boolean ok = runningService && v != null;
-                        boolean waiting = present && !stopping && (f.startsWith("Starting") || f.startsWith("Waiting"));
-
-                        JSONObject info = operatorInfo();
-                        String url = info.optString("url"), member = "", link = "";
-                        try {
-                            if (!ok) throw new IOException();
-                            member = new String(Files.readAllBytes(new File(getFilesDir(), "membership-status").toPath()), StandardCharsets.UTF_8);
-                            link = new String(Files.readAllBytes(new File(getFilesDir(), "relay-status").toPath()), StandardCharsets.UTF_8);
-                        } catch (Exception ignored) {}
-
-                        boolean connected = ok && link.equals("Connected");
-                        boolean needsSol = member.startsWith("Fund SOL");
-                        boolean repair = member.startsWith("Set up NEIRO");
-                        boolean ready = member.startsWith("Ready to list") || repair;
-                        boolean listed = member.startsWith("Listed");
-
-                        SharedPreferences receipts = getSharedPreferences("listing-" + info.optString("payer"), MODE_PRIVATE);
-                        boolean pending = receipts.contains("pending");
-                        if (pending) refreshReceipt(info);
-                        String last = receipts.getString("last", "");
-                        boolean joined = last.startsWith("Listing transaction finalized") && ready
-                            && System.currentTimeMillis() - receipts.getLong("finalizedAt", 0) < 30000;
-
-                        uiState.setShowReceiptButton(pending || !last.isEmpty());
-                        uiState.setReceiptButtonLabel(pending ? "Pending" : "Receipt");
-
-                        boolean showUrl = !url.isEmpty() && ((ok && listed) || url.equals(publishedUrl));
-                        boolean startupFailed = f.startsWith("Startup failed");
-
-                        String headline = stopping ? "Stopping…"
-                            : !ok ? (waiting ? "Starting…" : runningService ? "Checking…" : startupFailed ? "Unable to start" : showUrl ? "Offline" : "Stopped")
-                            : link.equals("Verify relay") ? "Relay needs setup"
-                            : listed ? (connected ? "Running" : link.equals("Reconnecting") ? "Reconnecting…" : "Connecting…")
-                            : pending ? "Submitted"
-                            : joined ? "Listed"
-                            : needsSol ? "Needs SOL"
-                            : repair ? "Setup needed"
-                            : ready ? "Setup needed"
-                            : "Checking…";
-
-                        String hint = stopping ? "Disconnecting."
-                            : !ok ? (waiting ? "Connecting to mainnet." : runningService ? "Waiting for Kora." : startupFailed ? f : showUrl ? "Start to serve payments." : "Start to go online.")
-                            : link.equals("Verify relay") ? "Kora is running locally. Verify or upgrade this relay to connect the device."
-                            : listed ? (connected ? "Accepting payments." : "Connecting operator URL.")
-                            : pending ? "Check receipt for confirmation."
-                            : joined ? "Checking operator listing."
-                            : needsSol ? member.replace("Fund SOL · ", "")
-                            : repair ? "Create your NEIRO fee account."
-                            : ready ? "Review rent and network fee to join."
-                            : "Checking mainnet listing.";
-
-                        if (ok) starting = false;
-                        else if (starting && !startupFailed) headline = "Starting…";
-
-                        uiState.setStatusHeadline(headline);
-                        uiState.setStatusSubtitle(hint);
-                        uiState.setRunningLive(ok && listed && connected);
-                        uiState.setTransitioning(stopping || waiting || starting || (runningService && !ok) || (ok && !link.equals("Verify relay") && ((listed && !connected) || (!listed && !pending && !joined && !needsSol && !ready))));
-                        uiState.setErrorState(startupFailed && !ok);
-
-                        uiState.setListingUrl(url);
-                        uiState.setShowListingUrl(showUrl);
-                        uiState.setListingStatusText(publishedUrl == null && !url.isEmpty() ? "Checking listing…" : "Not listed yet");
-                        uiState.setListingBadge(showUrl ? "Listed" : pending ? "Pending" : (publishedUrl == null && !url.isEmpty()) ? "Checking" : "Not listed");
-
-                        String payer = info.optString("payer");
-                        uiState.setPayerAddress(payer);
-                        uiState.setStorageProtection(info.optString("storage"));
-                        uiState.setWalletCreated(!payer.isEmpty());
-
-                        if (info.has("payer") && balanceRefreshRequested) readBalance(false);
-
-                        setupNeedsSol = needsSol;
-                        uiState.setSetupActionNeedsSol(needsSol);
-                        boolean showSetup = ok && !pending && !joined && (needsSol || ready);
-                        uiState.setRelayNeedsSetup(ok && link.equals("Verify relay"));
-                        uiState.setSetupActionLabel(uiState.getRelayNeedsSetup() ? "Relay settings" : showSetup ? (needsSol ? "Fund SOL" : repair ? "Set up NEIRO" : "Finish setup") : "");
-
-                        if (resumed && ok && ready && !pending && !joined && autoSetup && !isFinishing()) {
-                            autoSetup = false;
-                            ui.post(() -> { if (resumed && change == runChange && !stopRequested) openListing(false); });
-                        }
-
-                        wasRunning = ok;
-                        boolean active = runningService || waiting || stopping;
-                        uiState.setActive(active);
-                        uiState.setStartEnabled(!active && !starting);
-                        uiState.setStopEnabled(active && !stopping);
-                        uiState.setOperatorRunningForProbe(ok);
-                        uiState.setRelayConnected(ok && connected);
-                    });
-                });
+            if (readingStatus) {
+                statusDirty = true;
+                return;
             }
-            ui.postDelayed(this, 3000);
+            readingStatus = true;
+            statusDirty = false;
+            long change = runChange;
+            io.execute(() -> {
+                String file = "";
+                try { file = new String(Files.readAllBytes(OperatorService.statusFile(MainActivity.this).toPath()), StandardCharsets.UTF_8); } catch (Exception ignored) {}
+                final String f = file;
+                ui.post(() -> {
+                    readingStatus = false;
+                    if (statusDirty && resumed) scheduleStatus();
+                    if (!resumed || change != runChange) return;
+                    boolean present = servicePresent();
+                    if (!present) {
+                        stopRequested = false;
+                        if (restartForSettings) {
+                            restartForSettings = false;
+                            autoSetup = true;
+                            startNode();
+                            return;
+                        }
+                    }
+                    boolean stopping = present && (stopRequested || (f.equals("Stopped") && !starting));
+                    // The service only writes Running after its native peer listener is ready.
+                    boolean ok = present && !stopping && f.equals("Running");
+                    if (stopping) ui.postDelayed(tick, 400);
+                    boolean waiting = present && !stopping && (f.startsWith("Starting") || f.startsWith("Waiting"));
+
+                    JSONObject info = operatorInfo();
+                    String url = info.optString("url"), member = "", link = "";
+                    try {
+                        if (!ok) throw new IOException();
+                        member = new String(Files.readAllBytes(new File(getFilesDir(), "membership-status").toPath()), StandardCharsets.UTF_8);
+                        link = new String(Files.readAllBytes(new File(getFilesDir(), "relay-status").toPath()), StandardCharsets.UTF_8);
+                    } catch (Exception ignored) {}
+
+                    boolean connected = ok && link.equals("Connected");
+                    boolean upgrade = member.startsWith("Upgrade relay · ");
+                    boolean needsSol = member.startsWith("Fund SOL");
+                    boolean repair = member.startsWith("Set up NEIRO");
+                    boolean ready = member.startsWith("Ready to list") || repair;
+                    boolean listed = member.startsWith("Listed");
+
+                    SharedPreferences receipts = getSharedPreferences("listing-" + info.optString("payer"), MODE_PRIVATE);
+                    boolean pending = receipts.contains("pending");
+                    if (pending) refreshReceipt(info);
+                    String last = receipts.getString("last", "");
+                    boolean joined = last.startsWith("Listing transaction finalized") && ready
+                        && System.currentTimeMillis() - receipts.getLong("finalizedAt", 0) < 30000;
+
+                    uiState.setShowReceiptButton(pending || !last.isEmpty());
+                    uiState.setReceiptButtonLabel(pending ? "Pending" : "Receipt");
+
+                    boolean showUrl = !url.isEmpty() && ((ok && listed) || url.equals(publishedUrl));
+                    boolean startupFailed = f.startsWith("Startup failed");
+
+                    String headline = stopping ? "Stopping…"
+                        : !ok ? (waiting ? "Starting…" : startupFailed ? "Unable to start" : showUrl ? "Offline" : "Stopped")
+                        : upgrade ? "Update relay"
+                        : link.equals("Verify relay") ? "Relay needs setup"
+                        : listed ? (connected ? "Running" : link.equals("Reconnecting") ? "Reconnecting…" : "Connecting…")
+                        : pending ? "Submitted"
+                        : joined ? "Listed"
+                        : needsSol ? "Needs SOL"
+                        : repair ? "Setup needed"
+                        : ready ? "Setup needed"
+                        : "Checking…";
+
+                    String hint = stopping ? "Disconnecting."
+                        : !ok ? (waiting ? "Connecting to mainnet." : startupFailed ? f : showUrl ? "Start to serve payments." : "Start to go online.")
+                        : upgrade ? member.substring("Upgrade relay · ".length())
+                        : link.equals("Verify relay") ? "Kora is running locally. Verify or upgrade this relay to connect the device."
+                        : listed ? (connected ? "Accepting payments." : "Connecting operator URL.")
+                        : pending ? "Check receipt for confirmation."
+                        : joined ? "Checking operator listing."
+                        : needsSol ? member.replace("Fund SOL · ", "")
+                        : repair ? "Create your NEIRO fee account."
+                        : ready ? "Review rent and network fee to join."
+                        : "Checking mainnet listing.";
+
+                    if (ok) starting = false;
+                    else if (starting && !startupFailed) headline = "Starting…";
+
+                    uiState.setStatusHeadline(headline);
+                    uiState.setStatusSubtitle(hint);
+                    uiState.setRunningLive(ok && listed && connected);
+                    uiState.setTransitioning(stopping || waiting || starting || (ok && !upgrade && !link.equals("Verify relay") && ((listed && !connected) || (!listed && !pending && !joined && !needsSol && !ready))));
+                    uiState.setErrorState(startupFailed && !ok);
+
+                    uiState.setListingUrl(url);
+                    uiState.setShowListingUrl(showUrl);
+                    uiState.setListingStatusText(publishedUrl == null && !url.isEmpty() ? "Checking listing…" : "Not listed yet");
+                    uiState.setListingBadge(showUrl ? "Listed" : pending ? "Pending" : (publishedUrl == null && !url.isEmpty()) ? "Checking" : "Not listed");
+
+                    String payer = info.optString("payer");
+                    uiState.setPayerAddress(payer);
+                    uiState.setStorageProtection(info.optString("storage"));
+                    uiState.setWalletCreated(!payer.isEmpty());
+
+                    watchBalance(payer, savedRpc());
+                    if (info.has("payer") && balanceRefreshRequested) readBalance(false);
+
+                    setupNeedsSol = needsSol;
+                    uiState.setSetupActionNeedsSol(needsSol);
+                    boolean showSetup = ok && !pending && !joined && (needsSol || ready);
+                    uiState.setRelayNeedsSetup(ok && (upgrade || link.equals("Verify relay")));
+                    if (upgrade && !uiState.getApprovedRelay().isEmpty() && url.startsWith(uiState.getApprovedRelay() + "/"))
+                        uiState.setLegacyPersonalOrigin(uiState.getApprovedRelay());
+                    uiState.setSetupActionLabel(uiState.getRelayNeedsSetup() ? "Relay settings" : showSetup ? (needsSol ? "Fund SOL" : repair ? "Set up NEIRO" : "Finish setup") : "");
+
+                    if (resumed && ok && ready && !pending && !joined && autoSetup && !isFinishing()) {
+                        autoSetup = false;
+                        ui.post(() -> { if (resumed && change == runChange && !stopRequested) openListing(false); });
+                    }
+
+                    wasRunning = ok;
+                    boolean active = ok || waiting || stopping;
+                    uiState.setActive(active);
+                    uiState.setStartEnabled(!active && !starting);
+                    uiState.setStopEnabled(active && !stopping);
+                    uiState.setOperatorRunningForProbe(ok);
+                    uiState.setRelayConnected(ok && connected);
+                });
+            });
         }
     };
 
@@ -1395,17 +1435,27 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         super.onResume();
         if (uiState == null) return;
         resumed = true;
+        statusObserver = new android.os.FileObserver(getFilesDir(), android.os.FileObserver.MOVED_TO | android.os.FileObserver.CLOSE_WRITE) {
+            @Override public void onEvent(int event, String path) {
+                if ("status".equals(path) || "operator-info.json".equals(path) || "membership-status".equals(path)
+                        || "relay-status".equals(path)) ui.post(() -> { if (resumed) scheduleStatus(); });
+            }
+        };
+        statusObserver.startWatching();
         uiState.setHasPersonalSetup(getSharedPreferences("cloudflare-claim", MODE_PRIVATE).contains("protectedSettings"));
         resumeCloudflareClaim();
         refreshSoon();
-        ui.post(tick);
     }
 
     @Override
     public void onPause() {
         super.onPause();
         resumed = false;
+        if (statusObserver != null) statusObserver.stopWatching();
+        statusObserver = null;
+        stopBalanceWatch();
         ui.removeCallbacks(tick);
+        ui.removeCallbacks(receiptRetry);
     }
 
     @Override

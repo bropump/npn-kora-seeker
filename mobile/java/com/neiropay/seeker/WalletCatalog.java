@@ -113,7 +113,7 @@ final class WalletCatalog {
     static boolean mayHavePhrase(JSONObject entry) {
         if (entry.has("hasMnemonic")) return entry.optBoolean("hasMnemonic");
         // Pre-0.28 imported backups stored a payload after the seed. Examine it only on owner request.
-        return !privy(entry) && entry.optString("sealed").length() > 64;
+        return !remote(entry) && entry.optString("sealed").length() > 64;
     }
     JSONObject activeOrCreate() throws Exception {
         return locked(data -> {
@@ -152,10 +152,10 @@ final class WalletCatalog {
                 if (entry.has("alias")) {
                     HardwareEd25519 key = new HardwareEd25519(entry.getString("alias"), false);
                     if (!address.equals(WalletBackup.base58(key.address))) throw new GeneralSecurityException("Device key mismatch");
-                } else if (privy(entry)) {
+                } else if (remote(entry)) {
                     byte[] config = unlock(entry);
                     try {
-                        if (!address.equals(verifyPrivy(config))) throw new GeneralSecurityException("Privy wallet address changed");
+                        if (!address.equals(verifyRemote(config))) throw new GeneralSecurityException("Remote wallet address changed");
                     } finally { Arrays.fill(config, (byte) 0); }
                 } else {
                     byte[] material = unlock(entry);
@@ -232,6 +232,11 @@ final class WalletCatalog {
         String address = data.optString("deleting");
         if (address.isEmpty()) return;
         JSONObject entry = removedWallet(data,address);
+        if ("gcp".equals(entry.optString("provider"))) {
+            byte[] config = unlock(entry);
+            try { CloudKms.forget(config); }
+            finally { Arrays.fill(config,(byte)0); }
+        }
         if (entry.has("alias")) {
             KeyStore keys = store();
             String alias = entry.getString("alias");
@@ -262,19 +267,25 @@ final class WalletCatalog {
         cipher.updateAAD(aad(entry));
         return cipher.doFinal(Base64.getDecoder().decode(entry.getString("sealed")));
     }
-    static boolean privy(JSONObject entry) { return "privy".equals(entry.optString("provider")); }
-
-    private static byte[] aad(JSONObject entry) throws JSONException {
-        return ((privy(entry) ? "privy:" : "") + entry.getString("address")).getBytes(StandardCharsets.US_ASCII);
+    static boolean remote(JSONObject entry) {
+        String provider = entry.optString("provider");
+        return "privy".equals(provider) || "gcp".equals(provider);
     }
 
-    private static JSONObject sealedEntry(JSONObject data, String name, byte[] material, String address, boolean remote) throws Exception {
+    private static byte[] aad(JSONObject entry) throws JSONException {
+        return ((remote(entry) ? entry.getString("provider") + ":" : "") + entry.getString("address")).getBytes(StandardCharsets.US_ASCII);
+    }
+
+    private static JSONObject sealedEntry(JSONObject data, String name, byte[] material, String address, String provider) throws Exception {
         boolean allowNewKey = true;
         JSONArray list = data.getJSONArray("wallets");
         for (int i = 0; i < list.length(); i++) if (list.getJSONObject(i).has("sealed")) allowNewKey = false;
         JSONObject entry = new JSONObject().put("name", name).put("address", address)
-            .put("storage", remote ? "Privy remote signer" : "Encrypted by Android Keystore");
-        if (remote) entry.put("provider", "privy");
+            .put("storage","Encrypted by Android Keystore");
+        if (provider != null) {
+            entry.put("provider", provider);
+            entry.put("storage","gcp".equals(provider) ? "Google Cloud KMS" : "Privy remote signer");
+        }
         Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
         cipher.init(Cipher.ENCRYPT_MODE, wrappingKey(allowNewKey));
         cipher.updateAAD(aad(entry));
@@ -282,11 +293,24 @@ final class WalletCatalog {
         return entry.put("iv", b64.encodeToString(cipher.getIV())).put("sealed", b64.encodeToString(cipher.doFinal(material)));
     }
 
-    private String saveEntry(String name, byte[] material, String address, boolean remote, boolean words) throws Exception {
+    private String saveEntry(String name, byte[] material, String address, String provider, boolean words) throws Exception {
         return locked(data -> {
-            JSONObject entry = sealedEntry(data, name, material, address, remote);
-            if (!remote) entry.put("hasMnemonic",words);
-            boolean confirmFirstRemote = remote && data.getString("active").isEmpty();
+            // Re-verifying after certificate renewal must not add or switch wallets.
+            if ("gcp".equals(provider)) {
+                JSONArray wallets = data.getJSONArray("wallets");
+                for (int i = 0; i < wallets.length(); i++) {
+                    JSONObject saved = wallets.getJSONObject(i);
+                    if (!address.equals(saved.getString("address")) || saved.optBoolean("removed")
+                            || !provider.equals(saved.optString("provider"))) continue;
+                    byte[] previous = unlock(saved);
+                    try {
+                        if (java.security.MessageDigest.isEqual(previous, material)) return address;
+                    } finally { Arrays.fill(previous, (byte) 0); }
+                }
+            }
+            JSONObject entry = sealedEntry(data, name, material, address, provider);
+            if (provider == null) entry.put("hasMnemonic",words);
+            boolean confirmFirstRemote = provider != null && data.getString("active").isEmpty();
             append(data, entry);
             if (confirmFirstRemote) data.put("active","").put("manualSelection",true);
             write(data); return address;
@@ -304,26 +328,38 @@ final class WalletCatalog {
         WalletBackup.RANDOM.nextBytes(entropy);
         try {
             byte[] material = Engine.deriveWallet(entropy, false);
-            try { return sealedEntry(data,title,material,localAddress(material),false).put("hasMnemonic",true); }
+            try { return sealedEntry(data,title,material,localAddress(material),null).put("hasMnemonic",true); }
             finally { Arrays.fill(material,(byte) 0); }
         } finally { Arrays.fill(entropy,(byte) 0); }
     }
 
-    String verifyPrivy(byte[] config) throws Exception {
+    String verifyRemote(byte[] config) throws Exception {
         byte[] nonce = new byte[32]; WalletBackup.RANDOM.nextBytes(nonce);
         byte[] proof = ("NPN Kora off-chain signer test\nNonce: " + WalletBackup.base58(nonce)).getBytes(StandardCharsets.UTF_8);
         return WalletBackup.base58(Engine.privySign(app,config,new byte[0],proof,false));
     }
+    String connectCloud(String account, String version) throws Exception {
+        // Surface enrollment errors here, before the native Google SDK redacts them.
+        // This reuses the same in-memory token for Keychain's signature challenge.
+        CloudKms.accessToken(CloudKms.identity(account,version));
+        byte[] config = new JSONObject().put("service_account",account).put("key_version",version)
+            .toString().getBytes(StandardCharsets.UTF_8);
+        try {
+            String address = verifyRemote(config);
+            return saveEntry("Google Cloud KMS",config,address,"gcp",false);
+        } finally { Arrays.fill(config, (byte)0); }
+    }
+
     String connectPrivy(String name, byte[] config) throws Exception {
         String title = label(name);
-        String address = verifyPrivy(config);
-        return saveEntry(title,config,address,true,false);
+        String address = verifyRemote(config);
+        return saveEntry(title,config,address,"privy",false);
     }
 
     String restorePhrase(String name, byte[] words) throws Exception {
         String title = label(name);
         byte[] material = Engine.deriveWallet(words,true);
-        try { return saveEntry(title,material,localAddress(material),false,true); }
+        try { return saveEntry(title,material,localAddress(material),null,true); }
         finally { Arrays.fill(material,(byte) 0); }
     }
 
@@ -343,7 +379,7 @@ final class WalletCatalog {
 
     String recoveryPhrase(String address) throws Exception {
         JSONObject entry = locked(data -> find(data,address));
-        if (privy(entry) || entry.has("alias")) throw new GeneralSecurityException("This wallet has no local recovery phrase");
+        if (remote(entry) || entry.has("alias")) throw new GeneralSecurityException("This wallet has no local recovery phrase");
         byte[] material = unlock(entry);
         try {
             String phrase = checkedPhrase(material,address);
@@ -366,7 +402,7 @@ final class WalletCatalog {
     }
     byte[] backup(String address, char[] pass) throws Exception {
         JSONObject entry = locked(data -> find(data,address));
-        if (privy(entry)) throw new GeneralSecurityException("Reconnect this wallet through Privy");
+        if (remote(entry)) throw new GeneralSecurityException("Reconnect this wallet through its provider");
         if (entry.has("alias")) throw new GeneralSecurityException("This key is bound to this device");
         byte[] material = unlock(entry);
         try {
@@ -385,7 +421,7 @@ final class WalletCatalog {
             byte[] seed = WalletBackup.seed(payload,address);
             try {
                 byte[] material = Arrays.copyOf(seed,32 + payload.length);
-                try { System.arraycopy(payload,0,material,32,payload.length); return saveEntry(title,material,address,false,!checkedPhrase(material,address).isEmpty()); }
+                try { System.arraycopy(payload,0,material,32,payload.length); return saveEntry(title,material,address,null,!checkedPhrase(material,address).isEmpty()); }
                 finally { Arrays.fill(material,(byte) 0); }
             } finally { Arrays.fill(seed,(byte) 0); }
         } finally { Arrays.fill(payload,(byte) 0); }

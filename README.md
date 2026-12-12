@@ -1,6 +1,6 @@
 # NPN Kora for Seeker
 
-Android mainnet Kora operator for the Neiro Payment Network. The handset runs Kora natively, supports recoverable local wallets and Privy remote wallets for unattended signing, and exposes authenticated Kora requests through an outbound authenticated WebSocket. All screens use Jetpack Compose Material 3 Expressive with automatic Light and OLED-friendly Dark themes, Google Material Symbols Rounded icons, and an included Quickstart covering funding, listing, operation, and withdrawals.
+Android mainnet Kora operator for the Neiro Payment Network. The handset runs Kora natively, supports recoverable local wallets, Privy and Google Cloud KMS wallets for unattended signing, and exposes authenticated Kora requests through an outbound authenticated WebSocket. All screens use Jetpack Compose Material 3 Expressive with automatic Light and OLED-friendly Dark themes, Google Material Symbols Rounded icons, and an included Quickstart covering funding, listing, operation, and withdrawals.
 
 ## Public operator URL
 
@@ -9,6 +9,14 @@ Add your provider in **Settings → Solana mainnet RPC**. Press **Start**, fund 
 For your own domain or a self-hosted NPN relay, choose **Settings → Public relay → Custom relay**, enter its public HTTPS address, and select **Verify relay**. All three relay choices have a **Verify relay** button, including the active relay. It checks the public operator route and the WebSocket challenge, and reports whether the operator is online at that address. **Use relay** switches the running operator’s tunnel. Review the new mainnet listing URL on the phone.
 
 ## Architecture
+
+### Operator cache
+
+Version 0.30.0 starts Redis 8.12.2 with the foreground operator. No additional installation, account, port forwarding or user-supplied password is needed. Old encrypted sessions and custom policies enable caching on load. The editor keeps user-defined TTLs and comments. Runtime credentials are never written back to the operator policy. Kora handles account and blockhash expiry, including force-refresh for critical reads. Balance and confirmation subscriptions stay live. Price caching stays with the existing feed.
+
+Redis runs as a separate child executable packaged under the app’s native library directory. The private filesystem socket has mode 0600, password authentication and no TCP listener. The service rotates the password on launch and retries unexpected child exits with backoff. The RDB snapshots in the app’s no-backup directory contain cached chain data and may contain counters if usage limits are enabled. These files are unencrypted inside the app sandbox. They are separate from wallet keys and encrypted settings. Kora’s Redis memory threshold is 256 MiB. This is an eviction threshold, not a reservation or process memory cap.
+
+Gradle builds the ARM64 server from a SHA-256 verified tarball using [the Redis build script](mobile/redis/build.sh) and the [Android compatibility patch](mobile/redis/android.patch). Redis has [its own license terms](mobile/assets/Redis-LICENSE.txt). A matching source archive and build instructions should accompany distribution of the modified server. The separate Kora patch permits the private Unix socket transport on Android.
 
 ### Performance
 - **Batched Solana state refreshes**: `MainActivity` batches operator SOL balance, NEIRO ATA, and SPL Record listing lookups into a single `getMultipleAccounts` RPC round-trip (with graceful fallback) while running `Earnings.sync` concurrently.
@@ -119,6 +127,15 @@ Open **Wallet → Manage wallets** to create, select, export, or restore a walle
 Tap a wallet for its full address and key storage details. Its actions menu includes **Remove from list**. Removed wallets stay on the phone and can be restored to the list. Removing the active wallet requires stopping Kora and leaves the active wallet unselected. To erase a local key, open **Removed wallets**, choose **Delete key permanently**, review the address, and approve with the device credential or biometrics. Deleting a device-bound key is irreversible. Kora checks the configured mainnet RPC for SOL, SPL tokens and an NPN listing before deleting one. Check any other accounts or permissions controlled by the address yourself.
 
 Every new local wallet has 12 BIP-39 recovery words at `m/44'/501'/0'/0'`. Android Keystore holds the AES-256-GCM key that encrypts the local signing material. The signer decrypts it in app memory when needed. Open the wallet menu and authenticate with your biometric or screen lock to show the words or export a passphrase-encrypted `.npn-wallet` file. Keep the words private and store the backup off the phone. Android and the terminal can restore the same address. Older recoverable wallets created without words still support file backup. Original device-bound wallets continue to sign inside their original phone’s secure hardware.
+
+For **Google Cloud KMS**, open **Wallet → Manage wallets → Connect Google Cloud KMS**. The operator owns the Google project and key. NPN has no signing account or credential server. Google performs signing in Cloud KMS. Use a local wallet instead if signing must happen entirely on the device.
+
+1. Choose an enabled **EC_SIGN_ED25519** key. Use a dedicated service account for this device. Grant only `cloudkms.cryptoKeyVersions.viewPublicKey` and `cloudkms.cryptoKeyVersions.useToSign` for this key. An identity with signing rights can authorize spending.
+2. Paste the key version resource name or enter project, location, ring, key and version separately. Enter the service account email. Never enter private keys or service account JSON.
+3. Choose **Save to Downloads**. Android Keystore generates a device authentication key. Only its public certificate is saved as a PEM file. Open **Google Cloud** and select that account, then **Keys → Add key → Upload existing key**. Upload only the certificate just created by this phone. No shell command is needed. If uploads are disabled by organization policy, keep the policy and choose another wallet or an operator on a server with an attached identity.
+4. Return and tap **Verify wallet**. NPN uses temporary Google access tokens held in memory. Solana Keychain verifies the off-chain signature. Confirm the full Solana address before switching.
+
+The certificate is valid for one year. Reopen setup with the same details to renew an expired certificate. Removing a connection hides it. Forgetting it removes the device credential locally. Revoke the uploaded certificate in IAM when retiring the phone. See [Google key uploads](https://cloud.google.com/iam/docs/keys-upload) and [service account security guidance](https://docs.cloud.google.com/iam/docs/best-practices-for-managing-service-account-keys). Google recommends user credentials for general mobile apps. This unattended operator uses a device-bound service credential with the operator's own dedicated account.
 
 For remote signing, choose **Connect Privy** and enter credentials from your own Privy operator project. The Android app verifies a random off-chain challenge, then shows the Solana address for selection. Solana Keychain sends full transactions to Privy for `signTransaction`, and uses `signMessage` for ownership proofs. Permit the operations your operator needs in its Privy wallet policy. Android Keystore protects the saved credentials on the device. Operator wallet backups exclude these credentials. Reconnect using your Privy account on a new device. Forgetting the connection removes its credentials from NPN on this phone. Revoke the authorization in Privy to revoke it at the provider.
 

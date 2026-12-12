@@ -13,7 +13,7 @@ if (!(rawAppId ==~ /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/)) {
     throw new GradleException("Invalid npnApplicationId / NPN_APPLICATION_ID: '${rawAppId}'")
 }
 
-def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '57').toString().trim()
+def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '60').toString().trim()
 int appVersionCode
 try {
     appVersionCode = Integer.parseInt(rawVersionCode)
@@ -24,7 +24,7 @@ if (appVersionCode <= 0) {
     throw new GradleException("Invalid npnVersionCode / NPN_VERSION_CODE (must be > 0): '${rawVersionCode}'")
 }
 
-def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.28.3').toString().trim()
+def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.30.0').toString().trim()
 if (appVersionName.isEmpty() || appVersionName.contains('"') || appVersionName.contains('\n') || appVersionName.contains('\r')) {
     throw new GradleException("Invalid npnVersionName / NPN_VERSION_NAME: '${appVersionName}'")
 }
@@ -114,7 +114,7 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix ".uicheck"
-            manifestPlaceholders = [npnAppLabel: "NPN Kora Test"]
+            manifestPlaceholders = [npnAppLabel: rawAppId.endsWith('.redisqa') ? 'NPN Redis Test' : 'NPN Kora Test']
         }
         release {
             if (hasReleaseSigning) {
@@ -141,7 +141,7 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     packaging {
-        jniLibs { useLegacyPackaging true; keepDebugSymbols += ['**/libneiro_seeker.so'] }
+        jniLibs { useLegacyPackaging true; keepDebugSymbols += ['**/libneiro_seeker.so', '**/libnpn_redis.so'] }
         resources.excludes += ['META-INF/INDEX.LIST']
     }
 }
@@ -158,3 +158,12 @@ dependencies {
     implementation 'androidx.activity:activity-compose:1.13.0'
     implementation 'androidx.compose.material3:material3:1.5.0'
 }
+
+// Keep the server in the package manager's read-only native library directory.
+// Gradle tracks the patch and build script even on a --skip-native APK build.
+def operatorRedis = tasks.register("buildOperatorRedis", Exec) {
+    inputs.files("redis/build.sh", "redis/android.patch", "assets/Redis-LICENSE.txt")
+    outputs.file("build/native-libs/arm64-v8a/libnpn_redis.so")
+    commandLine "bash", "redis/build.sh"
+}
+tasks.named("preBuild").configure { dependsOn(operatorRedis) }

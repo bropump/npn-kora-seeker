@@ -1100,6 +1100,20 @@ index fa99e1c..5609114 100644
              }
              RespondAfter::Sent => {
                  let signature = rpc_client
+diff --git a/crates/lib/src/validator/cache_validator.rs b/crates/lib/src/validator/cache_validator.rs
+index dab24b6..e5cfed5 100644
+--- a/crates/lib/src/validator/cache_validator.rs
++++ b/crates/lib/src/validator/cache_validator.rs
+@@ -31,6 +31,9 @@ impl CacheValidator {
+                 "rediss:// cache URLs are not supported: Kora is built without Redis TLS"
+                     .to_string(),
+             )
++        } else if cfg!(target_os = "android") && cache_url.starts_with("redis+unix:///") {
++            // The Android operator uses its own app-private filesystem socket.
++            None
+         } else if !cache_url.starts_with("redis://") {
+             Some("Invalid cache_url format: must start with redis://".to_string())
+         } else {
 diff --git a/crates/lib/src/validator/config_validator/transactions.rs b/crates/lib/src/validator/config_validator/transactions.rs
 index 2d6c54e..1b162e0 100644
 --- a/crates/lib/src/validator/config_validator/transactions.rs
@@ -1112,3 +1126,27 @@ index 2d6c54e..1b162e0 100644
          {
              errors.push(
                  "JUPITER_API_KEY environment variable not set. Required when price_source = Jupiter".to_string()
+diff --git a/crates/lib/src/validator/transaction_validator.rs b/crates/lib/src/validator/transaction_validator.rs
+index 3ceb333..a1b5350 100644
+--- a/crates/lib/src/validator/transaction_validator.rs
++++ b/crates/lib/src/validator/transaction_validator.rs
+@@ -455,6 +455,19 @@ impl TransactionValidator {
+         transaction_resolved: &mut VersionedTransactionResolved,
+     ) -> Result<(), KoraError> {
+         for instruction in transaction_resolved.all_instructions() {
++            // The same signer may own other installations' listings. Prevent a
++            // sponsored instruction from passing that authority to SPL Record,
++            // directly or through CPI, while allowing unrelated record writes.
++            const RECORD_PROGRAM: Pubkey =
++                Pubkey::from_str_const("recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5");
++            let uses_account = |key| instruction.accounts.iter().any(|meta| meta.pubkey == key);
++            if (instruction.program_id == RECORD_PROGRAM || uses_account(RECORD_PROGRAM))
++                && uses_account(self.fee_payer_pubkey)
++            {
++                return Err(KoraError::InvalidTransaction(
++                    "Sponsorship cannot authorize SPL Record changes".into(),
++                ));
++            }
+             if self.disallowed_accounts.contains(&instruction.program_id) {
+                 return Err(KoraError::InvalidTransaction(format!(
+                     "Program {} is disallowed",

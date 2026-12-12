@@ -92,7 +92,6 @@ internal fun ListingScreen(
         Stage.Authorizing -> "Awaiting approval…"
         Stage.Submitting -> "Confirming…"
         Stage.Fund -> "Fund SOL"
-        Stage.Withdraw -> "Withdraw NEIRO"
         Stage.Retry -> "Check again"
         Stage.Done -> "Back to operator"
         Stage.Pending -> "Back to operator"
@@ -364,9 +363,10 @@ internal fun ListingScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     CostLine(if (leaving) "Listing rent refund" else "Listing rent", state.rent, checking)
-                    CostLine(if (leaving) "NEIRO account refund" else "NEIRO account rent", state.ataRent, checking)
+                    if (!leaving) CostLine("NEIRO account rent", state.ataRent, checking)
                     Text(
-                        text = "Both rent deposits return to your operator wallet when you leave.",
+                        text = if (leaving) "Only this device leaves. Your NEIRO stays in the wallet’s fee account."
+                            else "Leaving refunds this device’s listing rent. The NEIRO account stays open for this wallet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

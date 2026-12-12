@@ -26,7 +26,7 @@ final class RelayVerifier {
     }
 
     static final class LegacyWorker extends IOException {
-        LegacyWorker() { super("This Worker uses the original wallet URL. Upgrade it to keep this hostname across wallet changes."); }
+        LegacyWorker() { super("Upgrade your Cloudflare Worker to support separate device listings."); }
     }
 
     static boolean legacyWorkerReply(int status, JSONObject body) {
@@ -66,7 +66,30 @@ final class RelayVerifier {
         return false;
     }
 
-    static int nodeStatus(String origin, String node, String payer) throws Exception {
+    static final class UpgradeRequired extends IllegalStateException {
+        UpgradeRequired(String origin) {
+            super(origin.equals(Relay.DEFAULT_ORIGIN) ? "NPN relay needs support for device listings. Try again after the relay update."
+                : PhoneRelay.isWorker(origin) ? "Upgrade your Cloudflare Worker in Relay settings before listing."
+                : "Update your custom relay to support device listings before continuing.");
+        }
+    }
+
+    static boolean supportsDeviceListings(JSONObject metadata) {
+        return metadata.opt("listingVersion") instanceof Number && metadata.optDouble("listingVersion") == 7;
+    }
+
+    // A wallet-bound Worker can return 409 before its first dual-signed pairing.
+    // Only the paired, ready endpoint can authorize a new listing.
+    static boolean needsListingUpgrade(int status, JSONObject metadata) {
+        return status == 200 && !supportsDeviceListings(metadata);
+    }
+
+    static void requireDeviceListings(String url, String node, String payer) throws Exception {
+        String origin = origin(url, payer, node);
+        if (nodeStatus(origin, node, payer, true) != 200) throw new UpgradeRequired(origin);
+    }
+
+    static int nodeStatus(String origin, String node, String payer, boolean requireDeviceListings) throws Exception {
         HttpsURLConnection http = (HttpsURLConnection) new URL(RelayIdentity.url(origin,node)).openConnection();
         try {
             http.setConnectTimeout(6000); http.setReadTimeout(6000); http.setInstanceFollowRedirects(false); http.setUseCaches(false);
@@ -89,8 +112,13 @@ final class RelayVerifier {
                 if (bytes.length > 4096) return 0;
                 try {
                     JSONObject reply = new JSONObject(new String(bytes,StandardCharsets.UTF_8));
-                    return nodeMetadata(status, reply.optString("protocol"), reply.optString("node"),
-                            reply.optString("requiresLegacyWallet"), node, payer) ? status : 0;
+                    if (!nodeMetadata(status, reply.optString("protocol"), reply.optString("node"),
+                            reply.optString("requiresLegacyWallet"), node, payer)) return 0;
+                    if (needsListingUpgrade(status, reply)) {
+                        if (requireDeviceListings) throw new UpgradeRequired(origin);
+                        if (PhoneRelay.isWorker(origin)) throw new LegacyWorker();
+                    }
+                    return status;
                 } catch (org.json.JSONException malformed) { return 0; }
             }
         } finally { http.disconnect(); }
@@ -98,7 +126,7 @@ final class RelayVerifier {
 
     static Result check(String origin, String payer, String node, boolean allowLegacy) throws Exception {
         int status;
-        try { status = nodeStatus(origin, node, payer); }
+        try { status = nodeStatus(origin, node, payer, false); }
         catch (LegacyWorker legacy) {
             if (!allowLegacy) throw legacy;
             status = 0;

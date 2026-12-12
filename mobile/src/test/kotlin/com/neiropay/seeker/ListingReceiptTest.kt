@@ -25,6 +25,19 @@ class ListingReceiptTest {
         assertEquals(Stage.Done, states.last().stage)
     }
 
+    @Test fun aPendingReceiptSwitchesToItsSignatureSubscriptionAfterOneSnapshot() = runTest {
+        var snapshots = 0
+        var notifications = 0
+        val confirmed = pending.copy(stage = Stage.Done, receiptTitle = "Listing finalized")
+        val states = listingReceiptUpdates(pending, waitForChange = {
+            notifications++
+            confirmed
+        }) { snapshots++; pending }.toList()
+        assertEquals(1, snapshots)
+        assertEquals(1, notifications)
+        assertEquals(listOf(pending, confirmed), states)
+    }
+
     @Test fun cancellationStopsChecksAndTerminalFailuresStopPolling() = runTest {
         var calls = 0
         listingReceiptUpdates(pending) { calls++; pending }.first()

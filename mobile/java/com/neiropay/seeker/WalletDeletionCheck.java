@@ -16,11 +16,11 @@ interface WalletDeletionCheck {
         JSONObject options = new JSONObject().put("commitment", "confirmed");
         try {
             Chain.checkMainnetFresh(rpc);
-            String record = new Listing(app, rpc, "", "", "", address).record;
+            ListingRecord records = new ListingRecord(RelayIdentity.get(app).id, address, "");
             JSONArray accounts = ((JSONObject) Chain.call(rpc, "getMultipleAccounts", new JSONArray()
-                .put(new JSONArray().put(address).put(record)).put(options.put("encoding","base64")))).getJSONArray("value");
-            if (accounts.length() != 2) throw new org.json.JSONException("Incomplete response");
-            if (!accounts.isNull(1)) throw new WalletInUse("Restore this wallet and leave the network before deleting its key.");
+                .put(new JSONArray().put(address).put(records.deviceRecord).put(records.legacyRecord)).put(options.put("encoding","base64")))).getJSONArray("value");
+            if (accounts.length() != 3) throw new org.json.JSONException("Incomplete response");
+            if (!accounts.isNull(1) || !accounts.isNull(2)) throw new WalletInUse("Restore this wallet and leave the network before deleting its key.");
             if (!accounts.isNull(0) && accounts.getJSONObject(0).getLong("lamports") > 0)
                 throw new WalletInUse("This wallet holds SOL. Restore it and withdraw the balance first.");
             options.put("encoding","jsonParsed");

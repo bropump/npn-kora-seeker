@@ -5,6 +5,11 @@ edition = "2021"
 [lib]
 crate-type = ["cdylib"]
 [dependencies]
+google-cloud-kms-v1 = { version = "1.13", default-features = false }
+google-cloud-auth = { version = "1.15", default-features = false }
+http = "1"
+base64 = "0.22"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 kora-lib = { path = "../../kora/crates/lib" }
 anyhow = "1"
 jni = "=0.21.1"
@@ -15,8 +20,9 @@ verify07 = { package = "rustls-platform-verifier", version = "=0.7.0" }
 tokio = { version = "1", features = ["rt-multi-thread","sync"] }
 async-trait = "0.1"
 solana-sdk = "=4.1.0"
-solana-keychain = { version = "=2.1.0-beta.2", default-features = false, features = ["sdk-v4","memory","privy"] }
+solana-keychain = { version = "=2.1.0-beta.2", default-features = false, features = ["sdk-v4","memory","privy", "gcp_kms"] }
 toml = "1"
+toml_edit = "0.25"
 solana-system-interface = { version = "2", features = ["bincode"] }
 spl-token-interface = "3"
 spl-associated-token-account-interface = "2"

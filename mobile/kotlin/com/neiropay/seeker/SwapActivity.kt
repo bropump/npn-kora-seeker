@@ -65,6 +65,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
@@ -81,6 +84,8 @@ class SwapActivity : ComponentActivity() {
     private var balance by mutableStateOf<Long?>(null)
     private var quote by mutableStateOf<Swap?>(null)
     private var pending by mutableStateOf(false)
+    private var swapVisible by mutableStateOf(false)
+    private var newSubmission = false
     private var sig by mutableStateOf("")
     private lateinit var rpc: String
     private lateinit var payer: String
@@ -90,8 +95,18 @@ class SwapActivity : ComponentActivity() {
         val wasPending = pending
         pending = journal.contains("pending")
         if (wasPending && !pending) refreshBalance()
-        sig = if (pending) JSONObject(journal.getString("pending", "{}")!!).getString("sig")
-        else journal.getString("lastSig", "").orEmpty()
+        sig = runCatching {
+            if (pending) {
+                val receipt = JSONObject(journal.getString("pending", "{}")!!)
+                require(receipt.getLong("expiry") > 0)
+                receipt.getString("sig").also {
+                    require(it.matches(Regex("[1-9A-HJ-NP-Za-km-z]{64,88}")))
+                }
+            } else journal.getString("lastSig", "").orEmpty()
+        }.getOrDefault("")
+        if (pending && sig.isEmpty()) {
+            status = "The saved swap receipt is unreadable. Check this wallet’s activity before making another swap."
+        }
     }
 
     private fun task(work: () -> () -> Unit) {
@@ -137,7 +152,7 @@ class SwapActivity : ComponentActivity() {
                     quote = null
                     task {
                         Swap.submit(this@SwapActivity, q, journal)
-                        ({ status = "Submitted to Solana" })
+                        ({ newSubmission = true; status = "Submitted · waiting for Solana" })
                     }
                 }
             })
@@ -162,8 +177,8 @@ class SwapActivity : ComponentActivity() {
         val ready = runCatching {
             payer = WalletCatalog(this).info().getString("payer")
             rpc = SettingsVault.load(getSharedPreferences("settings", 0)).getString("rpc")
+            status = if (journal.contains("pending")) "Checking saved swap…" else journal.getString("last", "").orEmpty()
             syncReceipt()
-            status = journal.getString("last", "").orEmpty()
         }.isSuccess
         if (ready) refreshBalance()
 
@@ -176,13 +191,31 @@ class SwapActivity : ComponentActivity() {
                 var selectedPct by remember { mutableIntStateOf(-1) }
                 var copiedSig by remember { mutableStateOf(false) }
 
-                LaunchedEffect(pending, busy) {
-                    if (pending && !busy) {
-                        delay(4500)
-                        task {
-                            val s = Swap.check(rpc, journal, false)
-                            ({ status = s })
+                // Reopen an existing receipt once, then listen for that signature.
+                // WebSocket events wake the verifier. Only a finalized RPC receipt clears the journal.
+                LaunchedEffect(swapVisible, sig, pending, busy) {
+                    if (!ready || !swapVisible || !pending || busy || sig.isEmpty()) return@LaunchedEffect
+                    val watched = sig
+                    var subscribe = newSubmission
+                    newSubmission = false
+                    var backoff = 1000L
+                    while (swapVisible && pending && !busy && sig == watched) {
+                        if (subscribe) {
+                            val outcome = runInterruptible(Dispatchers.IO) {
+                                Engine.waitSignature(rpc, watched, "finalized", 45_000)
+                            }
+                            if (outcome.startsWith("fallback:")) {
+                                delay(backoff)
+                                backoff = (backoff * 2).coerceAtMost(30_000L)
+                            }
                         }
+                        subscribe = true
+                        val result = withContext(Dispatchers.IO) {
+                            runCatching { Swap.check(rpc, journal, false) }
+                                .getOrDefault("Unable to check the swap. Receipt saved.")
+                        }
+                        status = result
+                        syncReceipt()
                     }
                 }
 
@@ -275,7 +308,7 @@ class SwapActivity : ComponentActivity() {
                                     }
                                 } else {
                                     OutlinedButton(
-                                        enabled = !busy,
+                                        enabled = ready && !busy && sig.isNotEmpty(),
                                         shape = CircleShape,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -621,6 +654,16 @@ class SwapActivity : ComponentActivity() {
                 }
             }
         }
+    }
+
+    override fun onStart() {
+        super.onStart()
+        swapVisible = true
+    }
+
+    override fun onStop() {
+        swapVisible = false
+        super.onStop()
     }
 
     override fun onDestroy() {

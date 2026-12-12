@@ -11,7 +11,7 @@ import androidx.compose.ui.unit.dp
 
 internal data class MobileWallet(
     val name: String, val address: String, val recoverable: Boolean, val active: Boolean, val removed: Boolean,
-    val remote: Boolean, val hasPhrase: Boolean
+    val remote: Boolean, val hasPhrase: Boolean, val provider: String = "Privy"
 )
 
 internal enum class WalletAction(val label: String) {
@@ -21,11 +21,11 @@ internal enum class WalletAction(val label: String) {
 
 @Composable
 internal fun WalletList(wallets: List<MobileWallet>, busy: Boolean, onAction: (MobileWallet, WalletAction) -> Unit,
-                        onCreate: () -> Unit, onImport: () -> Unit, onPrivy: () -> Unit) {
+                        onCreate: () -> Unit, onImport: () -> Unit, onPrivy: () -> Unit, onCloud: () -> Unit) {
     val visible = wallets.filterNot { it.removed }.sortedByDescending { it.active }
     val removed = wallets.filter { it.removed }
     var showRemoved by remember { mutableStateOf(false) }
-    if (visible.isEmpty()) Text("Create a local wallet, restore a backup, or connect Privy.", style = MaterialTheme.typography.bodyMedium)
+    if (visible.isEmpty()) Text("Create a local wallet, restore a backup, or connect a remote signer.", style = MaterialTheme.typography.bodyMedium)
     else Column {
         visible.forEachIndexed { index, wallet ->
             key(wallet.address) { WalletRow(wallet,busy,onAction) }
@@ -36,7 +36,10 @@ internal fun WalletList(wallets: List<MobileWallet>, busy: Boolean, onAction: (M
         Button(onClick = onCreate, enabled = !busy) { Text("Create wallet") }
         OutlinedButton(onClick = onImport, enabled = !busy) { Text("Restore wallet") }
     }
-    TextButton(onClick = onPrivy, enabled = !busy) { Text("Connect Privy") }
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        TextButton(onClick = onPrivy, enabled = !busy) { Text("Connect Privy") }
+        TextButton(onClick = onCloud, enabled = !busy) { Text("Connect Google Cloud KMS") }
+    }
     if (removed.isNotEmpty()) {
         HorizontalDivider()
         TextButton(onClick = { showRemoved = !showRemoved }) {
@@ -50,13 +53,13 @@ internal fun WalletList(wallets: List<MobileWallet>, busy: Boolean, onAction: (M
 private fun WalletRow(wallet: MobileWallet, busy: Boolean, onAction: (MobileWallet, WalletAction) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val protection = when { wallet.remote -> "Privy"; wallet.recoverable -> "Local wallet"; else -> "Device-bound" }
+    val protection = when { wallet.remote -> wallet.provider; wallet.recoverable -> "Local wallet"; else -> "Device-bound" }
     ListItem(
         onClick = { onAction(wallet, WalletAction.Details) }, enabled = !busy,
         overlineContent = if (wallet.active) {{ Text("Active wallet", color = colors.primary) }} else null,
         supportingContent = {
             Column {
-                Text(when { wallet.remote -> "Privy signs remotely"; wallet.recoverable -> "Encrypted backup available"; else -> "Original device key · No backup" })
+                Text(when { wallet.remote -> "${wallet.provider} signs remotely"; wallet.recoverable -> "Encrypted backup available"; else -> "Original device key · No backup" })
                 Text("${wallet.address.take(6)}…${wallet.address.takeLast(6)}", style = MaterialTheme.typography.bodySmall.mono())
             }
         },

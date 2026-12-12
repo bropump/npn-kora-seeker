@@ -3763,11 +3763,16 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "async-trait",
+ "base64 0.22.1",
  "bincode",
  "bip39",
+ "google-cloud-auth",
+ "google-cloud-kms-v1",
+ "http 1.5.0",
  "jni 0.21.1",
  "jni 0.22.4",
  "kora-lib",
+ "rustls",
  "rustls-platform-verifier 0.5.3",
  "rustls-platform-verifier 0.6.2",
  "rustls-platform-verifier 0.7.0",
@@ -3785,6 +3790,7 @@ dependencies = [
  "spl-token-interface",
  "tokio",
  "toml",
+ "toml_edit",
  "zeroize",
 ]
 
@@ -8366,6 +8372,7 @@ dependencies = [
  "indexmap 2.14.0",
  "toml_datetime",
  "toml_parser",
+ "toml_writer",
  "winnow",
 ]
 

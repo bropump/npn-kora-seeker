@@ -1,10 +1,12 @@
 mod activity;
 mod rpc_cache;
+mod operator_cache;
 mod swap;
 mod listing;
 mod withdraw;
 mod wallet;
 mod privy;
+mod gcp;
 mod portable;
 use anyhow::{anyhow, Result};
 use jni::{objects::{JClass, JObject, JString}, sys::jstring, JNIEnv};
@@ -116,8 +118,7 @@ impl Lifecycle {
     }
 }
 
-async fn serve(lifecycle: Lifecycle, config_text: String, wallet: wallet::Wallet, rpc_url: String, genesis: String, stop: oneshot::Receiver<()>) -> Result<()> {
-    let mut config: Config = toml::from_str(&config_text)?;
+async fn serve(lifecycle: Lifecycle, mut config: Config, wallet: wallet::Wallet, rpc_url: String, genesis: String, listing_seed: String, stop: oneshot::Receiver<()>) -> Result<()> {
     config.metrics.enabled = false;
     anyhow::ensure!(genesis == "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" && rpc_url.starts_with("https://"), "An HTTPS Solana mainnet RPC is required");
     anyhow::ensure!(matches!(config.validation.price_source, kora_lib::oracle::PriceSource::Jupiter), "Mainnet operator requires Jupiter pricing");
@@ -137,9 +138,12 @@ async fn serve(lifecycle: Lifecycle, config_text: String, wallet: wallet::Wallet
         "RPC network changed"
     );
     let record_program = Pubkey::from_str("recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5")?;
-    let listing = Pubkey::create_with_seed(&wallet.address, "neiro-kora-fees", &record_program)?.to_string();
-    if !config.validation.disallowed_accounts.contains(&listing) {
-        config.validation.disallowed_accounts.push(listing);
+    listing::validate_device_seed(&listing_seed)?;
+    for seed in [listing::LEGACY_SEED, listing_seed.as_str()] {
+        let listing = Pubkey::create_with_seed(&wallet.address, seed, &record_program)?.to_string();
+        if !config.validation.disallowed_accounts.contains(&listing) {
+            config.validation.disallowed_accounts.push(listing);
+        }
     }
     config.kora.payment_address = None;
     let payment = wallet.address.to_string();
@@ -158,15 +162,17 @@ async fn serve(lifecycle: Lifecycle, config_text: String, wallet: wallet::Wallet
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_neiropay_seeker_Engine_run(mut env: JNIEnv, _: JClass, context: JObject, config: JString, rpc: JString, genesis: JString, handle: JObject, key: jni::objects::JByteArray, api: JString, _jupiter: JString) -> jstring {
+pub extern "system" fn Java_com_neiropay_seeker_Engine_run(mut env: JNIEnv, _: JClass, context: JObject, config: JString, rpc: JString, genesis: JString, handle: JObject, key: jni::objects::JByteArray, api: JString, listing_seed: JString, redis_url: JString) -> jstring {
     STOPPING.store(false, Ordering::SeqCst);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         init_tls(&mut env, &context)?;
         let lifecycle = Lifecycle(env.get_java_vm()?, env.new_global_ref(&context)?);
-        let config = String::from(env.get_string(&config)?);
+        let text = String::from(env.get_string(&config)?);
+        let config = operator_cache::configure(&text, env.get_string(&redis_url)?.into())?;
         let genesis = String::from(env.get_string(&genesis)?);
         let rpc_url: String = env.get_string(&rpc)?.into();
         let token: String = env.get_string(&api)?.into();
+        let listing_seed = String::from(env.get_string(&listing_seed)?);
         let key = env.convert_byte_array(key)?;
         let wallet = wallet::Wallet::new(&mut env, handle, &key)?;
 
@@ -180,7 +186,7 @@ pub extern "system" fn Java_com_neiropay_seeker_Engine_run(mut env: JNIEnv, _: J
             *guard = Some(tx);
         }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?;
-        rt.block_on(serve(lifecycle, config, wallet, rpc_url, genesis, rx))
+        rt.block_on(serve(lifecycle, config, wallet, rpc_url, genesis, listing_seed, rx))
     }));
     let message = match result {
         Ok(Ok(())) => String::new(),
@@ -218,4 +224,20 @@ pub extern "system" fn Java_com_neiropay_seeker_Engine_priceCheck(mut env: JNIEn
             std::ptr::null_mut()
         }
     }
+}
+
+// Diagnostic runs the same policy adapter and authenticated Kora connection
+// check as startup, without opening a wallet or initializing signer globals.
+#[no_mangle]
+pub extern "system" fn Java_com_neiropay_seeker_Engine_checkCache(
+    mut env: JNIEnv, _: JClass, policy: JString, endpoint: JString,
+) -> jni::sys::jboolean {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<bool> {
+        let text = String::from(env.get_string(&policy)?);
+        let config = operator_cache::configure(&text, env.get_string(&endpoint)?.into())?;
+        let cache = &config.kora.cache;
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        use kora_lib::validator::cache_validator::CacheValidator;
+        Ok(cache.enabled && runtime.block_on(CacheValidator::validate_rpc_cache(cache)).0.is_empty())
+    })).ok().and_then(Result::ok).unwrap_or(false) as jni::sys::jboolean
 }

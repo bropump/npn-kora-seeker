@@ -100,7 +100,7 @@ final class Engine {
                     if (sub == null) return;
                     JSONObject result = params.optJSONObject("result");
                     JSONObject value = result != null ? result.optJSONObject("value") : null;
-                    if (value == null) {
+                    if (value == null || !value.has("err")) {
                         sub.done.complete("fallback:malformed_notification");
                         return;
                     }
@@ -132,15 +132,16 @@ final class Engine {
         }
 
         private void closeIfIdle() {
-            synchronized (this) {
-                if (closed || activeCount > 0) return;
-            }
-            closeNow("fallback:idle_closed");
+            closeNow("fallback:idle_closed", true);
         }
 
         void closeNow(String reason) {
+            closeNow(reason, false);
+        }
+
+        private void closeNow(String reason, boolean idleOnly) {
             synchronized (this) {
-                if (closed) return;
+                if (closed || (idleOnly && activeCount > 0)) return;
                 closed = true;
                 if (idleCloseTask != null) {
                     idleCloseTask.cancel(false);
@@ -245,9 +246,12 @@ final class Engine {
     }
 
     static native byte[] deriveWallet(byte[] input, boolean words);
+    static String cloudAccessToken(String account) throws Exception { return CloudKms.accessToken(account); }
     static native byte[] privySign(Context context, byte[] credentials, byte[] expectedAddress, byte[] input, boolean transaction) throws java.security.GeneralSecurityException;
-    static native String run(Context context, String config, String rpc, String genesis, OperatorKey signer, byte[] key, String apiToken, String jupiterKey);
-    static native String setupWire(byte[] payer, String blockhash, byte[] terms, byte[] signature, long rent, boolean writeRecord, boolean includeAta);
+    static native String run(Context context, String config, String rpc, String genesis, OperatorKey signer, byte[] key, String apiToken, String listingSeed, String redisUrl);
+    static native String managedCachePolicy(String policy);
+    static native boolean checkCache(String policy, String redisUrl);
+    static native String setupWire(byte[] payer, String blockhash, byte[] terms, byte[] signature, long rent, boolean writeRecord, boolean includeAta, String seed);
     static native String feeAddress(byte[] payer);
     static native String transferDraft(String source, String destination, String blockhash, long amount, boolean token);
     static native String priceCheck(Context ctx);

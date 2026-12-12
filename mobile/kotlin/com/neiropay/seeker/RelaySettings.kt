@@ -32,7 +32,7 @@ internal fun RelaySettings(state: MainScreenState, callbacks: MainScreenCallback
         AlertDialog(
             onDismissRequest = { upgradeOrigin = "" },
             title = { Text("Upgrade this Worker") },
-            text = { Text("Open $host in your Cloudflare account. In Edit code, replace the Worker source with the copied update and tap Deploy. Keep the existing bindings.\n\nThen use the originally paired wallet in NPN Kora. Tap Verify relay, Use relay, and Start. Once connected, you can switch wallets.") },
+            text = { Text("Open $host in your Cloudflare account. In Edit code, replace the Worker source with the copied update and tap Deploy. Keep the existing bindings.\n\nReturn to NPN Kora and tap Verify relay. If prompted to migrate a wallet-based Worker, select the wallet that paired it first.") },
             dismissButton = { TextButton(onClick = { upgradeOrigin = "" }) { Text("Cancel") } },
             confirmButton = { TextButton(onClick = { upgradeOrigin = ""; callbacks.onOpenWorkerUpgrade() }) { Text("Copy code and open Cloudflare") } }
         )

@@ -7,53 +7,18 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tokio::sync::watch;
 
-const NEIRO_MINT: &str = "CTg3ZgYx79zrE1MteDVkmkcGniiFrK1hJ6yiabropump";
-const IMMUTABLE_ACCOUNTS: &[&str] = &[
-    NEIRO_MINT,
-    "11111111111111111111111111111111",
-    "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-    "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
-    "ComputeBudget111111111111111111111111111111",
-];
 const MAX_CACHE_ENTRIES: usize = 128;
 
-fn cache_ttl(request: &RpcRequest, params: &Value) -> Option<Duration> {
+fn cache_ttl(request: &RpcRequest, _params: &Value) -> Option<Duration> {
     match request {
         RpcRequest::GetGenesisHash
         | RpcRequest::GetVersion
         | RpcRequest::GetMinimumBalanceForRentExemption => Some(Duration::from_secs(3600)),
-        RpcRequest::GetLatestBlockhash => Some(Duration::from_millis(2000)),
+        // Kora owns blockhash and account expiry. Force-refresh must reach RPC.
         RpcRequest::GetEpochInfo | RpcRequest::GetRecentPrioritizationFees => {
             Some(Duration::from_millis(4000))
         }
         RpcRequest::GetSlot | RpcRequest::GetTokenSupply => Some(Duration::from_millis(1500)),
-        RpcRequest::GetAccountInfo => {
-            let pubkey = params
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|v| v.as_str());
-            if pubkey.is_some_and(|p| IMMUTABLE_ACCOUNTS.contains(&p)) {
-                Some(Duration::from_secs(3600))
-            } else {
-                None
-            }
-        }
-        RpcRequest::GetMultipleAccounts => {
-            let keys = params
-                .as_array()
-                .and_then(|arr| arr.first())
-                .and_then(|v| v.as_array());
-            if keys.is_some_and(|arr| {
-                !arr.is_empty()
-                    && arr
-                        .iter()
-                        .all(|k| k.as_str().is_some_and(|p| IMMUTABLE_ACCOUNTS.contains(&p)))
-            }) {
-                Some(Duration::from_secs(3600))
-            } else {
-                None
-            }
-        }
         _ => None,
     }
 }

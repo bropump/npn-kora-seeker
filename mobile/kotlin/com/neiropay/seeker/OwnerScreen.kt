@@ -139,6 +139,7 @@ internal interface OwnerScreenCallbacks {
     fun onCheckTransferStatus()
     fun onResendTransfer()
     fun onCopyDepositAddress()
+    fun onRefreshDeposit()
     fun onCheckLatestDeposit()
 }
 
@@ -683,6 +684,9 @@ private fun DepositQrContent(
             )
         }
 
+        if (!state.depositBalanceLive) {
+            TextButton(onClick = callbacks::onRefreshDeposit) { Text("Check balance") }
+        }
         Text(
             text = "Send SOL on Solana mainnet.",
             style = MaterialTheme.typography.bodyMedium,

@@ -78,10 +78,10 @@ fail_if_transaction_size_overflow = true  # Reject transaction if adding asserti
 
 # Optional performance cache: reuses fetched account data/prices to reduce
 # repeated work. Requires your own reachable Redis service when enabled.
-# Leave disabled for a basic setup; cached data can be older than live data.
+# NPN manages an authenticated Redis process in private app storage.
 [kora.cache]
-enabled = false                    # Enable/disable caching (set to true with url to enable)
-url = "redis://localhost:6379"    # Redis address; used when caching is enabled
+enabled = true                     # Managed by NPN at startup
+url = "redis://localhost:6379"    # Replaced by a private socket at startup
 default_ttl = 300                  # Default TTL in seconds (5 minutes)
 account_ttl = 60                   # Account data TTL in seconds (1 minute)
 price_ttl = 0                     # Token price TTL in seconds (set to 0 to disable price caching while keeping account caching on)

@@ -46,7 +46,7 @@ final class OperatorKey {
     }
 
     byte[] openPrivySession() throws Exception {
-        if (!WalletCatalog.privy(entry)) return null;
+        if (!WalletCatalog.remote(entry)) return null;
         if (!holdsSessionLease) throw new GeneralSecurityException("Operator session required");
         return WalletCatalog.unlock(entry);
     }
@@ -63,7 +63,7 @@ final class OperatorKey {
         try {
             byte[] material = WalletCatalog.unlock(entry);
             try {
-                if (WalletCatalog.privy(entry)) return Engine.privySign(catalog.app,material,address,input,transaction);
+                if (WalletCatalog.remote(entry)) return Engine.privySign(catalog.app,material,address,input,transaction);
                 byte[] result = new byte[64];
                 Ed25519.sign(material, 0, message, 0, message.length, result, 0);
                 return result;

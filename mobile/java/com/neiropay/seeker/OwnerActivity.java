@@ -12,7 +12,7 @@ import android.os.Bundle;
 import android.os.CancellationSignal;
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
+import java.util.concurrent.Future;
 import android.view.WindowManager;
 import java.io.File;
 import java.math.BigDecimal;
@@ -121,6 +121,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             @Override public void onCheckTransferStatus() { reconcile(false); }
             @Override public void onResendTransfer() { reconcile(true); }
             @Override public void onCopyDepositAddress() { copyDeposit(); }
+            @Override public void onRefreshDeposit() { readDeposit(); }
             @Override public void onCheckLatestDeposit() { finish(); }
         });
 
@@ -227,13 +228,24 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
     }
 
     private final Handler updates = new Handler(Looper.getMainLooper());
-    private boolean foreground, pollingDeposit;
-    private long firstBalance = -1, nextDepositCheck = 0;
+    private boolean foreground, readingDeposit, depositDirty, depositConnected;
+    private long firstBalance = -1;
+    private AccountWatch depositWatch;
+    private Future<?> signatureWait;
+    private int watchGeneration;
+    private int fallbackDelay = 1500;
+    private final Runnable recoverTransfer = () -> {
+        if (foreground && !busy && history != null && history.contains("pending")) reconcile(false);
+    };
 
-    private void watchDeposit() {
-        if (pollingDeposit || SystemClock.elapsedRealtime() < nextDepositCheck) return;
-        pollingDeposit = true;
-        nextDepositCheck = SystemClock.elapsedRealtime() + 10000;
+    private void readDeposit() {
+        if (!foreground || isDestroyed()) return;
+        // A notification arriving during the baseline snapshot must not be lost.
+        if (readingDeposit) {
+            depositDirty = true;
+            return;
+        }
+        readingDeposit = true;
         io.execute(() -> {
             try {
                 Chain.checkMainnet(rpc);
@@ -241,7 +253,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     new JSONArray().put(payer).put(new JSONObject().put("commitment", "confirmed")))).getLong("value");
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
-                    uiState.setDepositBalanceLive(true);
+                    uiState.setDepositBalanceLive(depositConnected);
                     uiState.setDepositBalanceText("Operator balance · " + TransferQuote.units(sol, 9) + " SOL");
                     if (firstBalance >= 0 && sol > firstBalance && foreground) {
                         setResult(RESULT_OK);
@@ -253,36 +265,93 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                 runOnUiThread(() -> {
                     if (!isDestroyed()) {
                         uiState.setDepositBalanceLive(false);
-                        uiState.setDepositBalanceText("Waiting for mainnet balance…");
+                        if (firstBalance < 0) uiState.setDepositBalanceText("Balance unavailable");
                     }
                 });
             } finally {
-                runOnUiThread(() -> pollingDeposit = false);
+                runOnUiThread(() -> {
+                    readingDeposit = false;
+                    if (depositDirty) {
+                        depositDirty = false;
+                        readDeposit();
+                    }
+                });
             }
         });
     }
 
-    private final Runnable monitor = new Runnable() {
-        @Override
-        public void run() {
-            if (!foreground) return;
-            if (depositOnly && payer != null) watchDeposit();
-            if (!busy && history != null && history.contains("pending")) reconcile(false);
-            updates.postDelayed(this, 4500);
-        }
-    };
-
-    @Override
-    public void onResume() {
-        super.onResume();
-        foreground = true;
-        updates.postDelayed(monitor, 1000);
+    private void cancelWatch() {
+        watchGeneration++;
+        updates.removeCallbacks(recoverTransfer);
+        if (signatureWait != null) signatureWait.cancel(true);
+        signatureWait = null;
     }
 
-    @Override
-    public void onPause() {
+    private void watchTransfer() {
+        cancelWatch();
+        if (!foreground || busy || history == null || !history.contains("pending")) return;
+        String saved = history.getString("pending", "");
+        String signature;
+        try {
+            signature = new JSONObject(saved).optString("signature");
+        } catch (Exception malformed) {
+            uiState.setStatusText("Transfer receipt is unreadable. Check your wallet before retrying.");
+            return;
+        }
+        if (signature.isEmpty()) {
+            // The external wallet may have submitted without returning its signature.
+            scheduleRecovery();
+            return;
+        }
+        int generation = watchGeneration;
+        signatureWait = Chain.IO.submit(() -> {
+            String result = Engine.waitSignature(rpc, signature, "finalized", 45_000);
+            updates.post(() -> {
+                if (!foreground || generation != watchGeneration || isDestroyed()) return;
+                if (!saved.equals(history.getString("pending", ""))) return;
+                if (result.startsWith("fallback:")) scheduleRecovery();
+                else recoverTransfer.run();
+            });
+        });
+    }
+
+    private void scheduleRecovery() {
+        updates.removeCallbacks(recoverTransfer);
+        updates.postDelayed(recoverTransfer, fallbackDelay);
+        fallbackDelay = Math.min(fallbackDelay * 2, 30_000);
+    }
+
+    @Override public void onResume() {
+        super.onResume();
+        foreground = true;
+        if (depositOnly && payer != null && !ProviderRpc.savedUrl(rpc, true).isEmpty()) {
+            readDeposit();
+            int generation = watchGeneration;
+            depositWatch = new AccountWatch(rpc, "confirmed", new AccountWatch.Listener() {
+                @Override public void status(boolean ready) {
+                    updates.post(() -> {
+                        if (!foreground || watchGeneration != generation) return;
+                        depositConnected = ready;
+                        uiState.setDepositBalanceLive(ready && firstBalance >= 0);
+                        if (ready) readDeposit();
+                    });
+                }
+                @Override public void changed(String account, boolean removed) {
+                    updates.post(() -> { if (watchGeneration == generation) readDeposit(); });
+                }
+            }, payer);
+        } else {
+            recoverTransfer.run();
+        }
+    }
+
+    @Override public void onPause() {
         foreground = false;
-        updates.removeCallbacks(monitor);
+        depositConnected = false;
+        if (depositOnly) uiState.setDepositBalanceLive(false);
+        cancelWatch();
+        if (depositWatch != null) depositWatch.close();
+        depositWatch = null;
         super.onPause();
     }
 
@@ -527,7 +596,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             busy = false;
             validateInput();
             uiState.setStatusText(history.contains("pending") ? "Waiting for mainnet confirmation…" : message);
-            if (history.contains("pending")) reconcile(false);
+            if (history.contains("pending")) watchTransfer();
         });
     }
 
@@ -597,7 +666,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                             }
                         }
                         broadcast(pending);
-                        return "Submitted. Check transfer status for confirmation.";
+                        return "Submitted · waiting for Solana";
                     });
                 }
             });
@@ -617,6 +686,8 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
     }
 
     private void reconcile(boolean retry) {
+        if (busy) return;
+        cancelWatch();
         execute(() -> {
             String saved = history.getString("pending", null);
             if (saved == null) return history.getString("last", "No withdrawal pending.");
@@ -684,6 +755,11 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                 busy = false;
                 validateInput();
                 uiState.setStatusText(result);
+                if (history.contains("pending")) {
+                    watchTransfer();
+                    return;
+                }
+                fallbackDelay = 1500;
                 if ((fund || getIntent().getBooleanExtra("neiro", false)) && result.startsWith("Confirmed · ")) {
                     setResult(RESULT_OK);
                     finish();

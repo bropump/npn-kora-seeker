@@ -7,16 +7,17 @@ import java.util.*;
 import java.util.concurrent.Future;
 import java.math.BigInteger;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.io.ByteArrayOutputStream;
 
 final class Listing {
     static final String PROGRAM = "recr1L3PCGKLbckBqMNcJhuuyU1zgo8nBhfLVsJNwr5";
     static final String B58 = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
     static final Object LOCK = new Object();
-    final String rpc, url, probeUrl, token, payer, record;
+    final String rpc, url, probeUrl, token, payer;
+    final ListingRecord records;
+    private String record, seed;
     private final Context app;
-    final byte[] address, recordBytes;
+    final byte[] address;
     final SharedPreferences journal;
     String terms, hash;
     long rent, fee, expiry;
@@ -24,13 +25,12 @@ final class Listing {
     FeeAccount feeAccount;
     long ataRent() { return feeAccount.exists ? 0 : feeAccount.rent; }
     long setupCost() { return Math.addExact(Math.addExact(rent, fee), ataRent()); }
-    String reviewId() { return terms + "|" + recordMatches + "|" + (rent > 0) + "|" + feeAccount.exists; }
+    String reviewId() { return record + "|" + terms + "|" + recordMatches + "|" + (rent > 0) + "|" + feeAccount.exists; }
     Listing(Context ctx, String rpc, String url, String probeUrl, String token, String payer) throws Exception {
         app = ctx.getApplicationContext();
         this.rpc = rpc; this.url = url; this.probeUrl = probeUrl; this.token = token; this.payer = payer;
         address = key(payer);
-        MessageDigest sha = MessageDigest.getInstance("SHA-256"); sha.update(address); sha.update(bytes("neiro-kora-fees")); recordBytes = sha.digest(key(PROGRAM));
-        record = MainActivity.base58(recordBytes);
+        records = new ListingRecord(RelayIdentity.get(app).id, payer, url);
         journal = ctx.getSharedPreferences("listing-" + payer, 0);
     }
     static byte[] bytes(String s) { return s.getBytes(StandardCharsets.UTF_8); }
@@ -57,7 +57,7 @@ final class Listing {
     Object rpc(String method, JSONArray args) throws Exception { return Chain.call(rpc, method, args); }
     static JSONObject finalized() throws Exception { return new JSONObject().put("commitment", "finalized"); }
     byte[] proof() throws Exception {
-        ByteArrayOutputStream b = new ByteArrayOutputStream(); b.write(bytes("NEIRO069-MSG1\0")); b.write(recordBytes); b.write(key(OperatorKey.MAINNET)); b.write(bytes(terms)); return b.toByteArray();
+        ByteArrayOutputStream b = new ByteArrayOutputStream(); b.write(bytes("NEIRO069-MSG1\0")); b.write(key(record)); b.write(key(OperatorKey.MAINNET)); b.write(bytes(terms)); return b.toByteArray();
     }
     long sponsoredLimit;
     JSONObject livePolicy;
@@ -99,38 +99,40 @@ final class Listing {
             require(canonical(id).equals(canonical(remote)), "Public URL serves a different operator");
             require(canonical(v.getJSONObject("price")).equals(canonical(pub.getJSONObject("validation_config").getJSONObject("price"))), "Public price mismatch");
         }
-        require(has(cfg.get("fee_payers"), payer) && has(v.get("disallowed_accounts"), record), "Active Kora must protect its own listing");
+        require(has(cfg.get("fee_payers"), payer) && has(v.get("disallowed_accounts"), records.deviceRecord)
+            && has(v.get("disallowed_accounts"), records.legacyRecord), "Active Kora must protect its own listing");
         Object paid = v.get("allowed_spl_paid_tokens");
         require(has(v.get("allowed_tokens"), Chain.NEIRO) && ("All".equals(paid) || has(paid, Chain.NEIRO)), "Policy must accept NEIRO");
         require("Jupiter".equals(v.getString("price_source")), "Jupiter pricing is required");
         String payment = id.getString("payment_address"); require(payer.equals(payment), "Fees must go to your operator wallet.");
         JSONObject price = v.getJSONObject("price");
         require(!"fixed".equals(price.getString("type")) || Chain.NEIRO.equals(price.optString("token")), "Fixed price must use NEIRO");
-        terms = canonical(new JSONObject().put("v", 6).put("operator", payer).put("payment", payment).put("url", url)
-            .put("mint", Chain.NEIRO).put("genesis", OperatorKey.MAINNET).put("oracle", "Jupiter").put("price", price));
-        Future<JSONObject> recordFuture = Chain.IO.submit(() -> ((JSONObject) rpc("getAccountInfo", new JSONArray().put(record).put(finalized().put("encoding", "base64")))).optJSONObject("value"));
-        JSONObject account;
+        Future<ListingRecord.Verified> recordFuture = Chain.IO.submit(this::readRecord);
+        ListingRecord.Verified current;
         try {
             feeAccount = FeeAccount.read(this);
-            account = Chain.await(recordFuture);
+            current = Chain.await(recordFuture);
         } finally {
             recordFuture.cancel(false);
         }
-        rent = 0; fee = 0; unchanged = false; recordMatches = false;
-        if (account == null) {
+        boolean legacy = current != null && ListingRecord.LEGACY_SEED.equals(current.seed);
+        if (!legacy) require(("/n/" + records.node).equals(new java.net.URI(url).getRawPath()),
+                "Verify your relay in Settings to use this device’s listing.");
+        seed = legacy ? ListingRecord.LEGACY_SEED : records.seed;
+        record = legacy ? records.legacyRecord : records.deviceRecord;
+        JSONObject desired = new JSONObject().put("v", legacy ? 6 : 7).put("operator", payer).put("payment", payment)
+            .put("url", url).put("mint", Chain.NEIRO).put("genesis", OperatorKey.MAINNET).put("oracle", "Jupiter").put("price", price);
+        if (!legacy) desired.put("node", records.node);
+        terms = canonical(desired);
+        require(bytes(terms).length <= 626, "Listing is too long. Use a shorter public URL.");
+        rent = 0; fee = 0;
+        recordMatches = current != null && canonical(current.body).equals(terms);
+        unchanged = recordMatches && feeAccount.exists;
+        if (unchanged) return;
+        if (!legacy) RelayVerifier.requireDeviceListings(probeUrl, records.node, payer);
+        if (current == null) {
             rent = Chain.rentExemption(rpc, 733);
             require(rent > 0 && rent <= 7000000, "Unexpected listing rent");
-        } else {
-            require(PROGRAM.equals(account.getString("owner")) && !account.getBoolean("executable"), "Derived account is occupied; review before publishing");
-            byte[] data = Base64.decode(account.getJSONArray("data").getString(0), Base64.DEFAULT);
-            require(data.length == 733 && data[0] == 1 && Arrays.equals(address, Arrays.copyOfRange(data, 1, 33)), "Listing authority or layout mismatch");
-            byte[] wanted = bytes(terms); int n = (data[41] & 255) | ((data[42] & 255) << 8);
-            if (n == wanted.length && 43 + n + 64 <= 733 && Arrays.equals(bytes("NEIRO069"), Arrays.copyOfRange(data, 33, 41)) &&
-               Arrays.equals(wanted, Arrays.copyOfRange(data, 43, 43 + n))) {
-                recordMatches = validSignature(data, n);
-                unchanged = recordMatches && feeAccount.exists;
-                if (unchanged) return;
-            }
         }
         JSONObject latest = ((JSONObject) rpc("getLatestBlockhash", new JSONArray().put(finalized()))).getJSONObject("value");
         hash = latest.getString("blockhash"); expiry = latest.getLong("lastValidBlockHeight");
@@ -139,7 +141,7 @@ final class Listing {
         require(fee > 0 && fee <= 10000, "Unexpected listing transaction fee");
     }
     String fundingTerms() {
-        return (rent == 0 ? "" : "Refundable rent   " + TransferQuote.units(rent, 9) + " SOL\nReturned when you leave the network.\n") + (ataRent() > 0 ? "Refundable NEIRO account rent   " + TransferQuote.units(ataRent(), 9) + " SOL\n" : "") + "Network fee   " + TransferQuote.units(fee, 9) + " SOL";
+        return (rent == 0 ? "" : "Refundable rent   " + TransferQuote.units(rent, 9) + " SOL\nReturned when you leave the network.\n") + (ataRent() > 0 ? "NEIRO account rent   " + TransferQuote.units(ataRent(), 9) + " SOL\n" : "") + "Network fee   " + TransferQuote.units(fee, 9) + " SOL";
     }
     boolean hasSetupFunds() throws Exception {
         long balance = ((JSONObject) rpc("getBalance", new JSONArray().put(payer).put(finalized()))).getLong("value");
@@ -150,50 +152,33 @@ final class Listing {
         require(hasSetupFunds(), "Fund SOL for setup and your operating balance first.");
     }
     byte[] wire(byte[] attestation) throws Exception {
-        byte[] wire = Base64.decode(Engine.setupWire(address, hash, bytes(terms), attestation, rent, !recordMatches, !feeAccount.exists), Base64.DEFAULT);
+        byte[] wire = Base64.decode(Engine.setupWire(address, hash, bytes(terms), attestation, rent, !recordMatches, !feeAccount.exists, seed), Base64.DEFAULT);
         require(wire.length > 65 && wire.length <= 1232 && wire[0] == 1, "Unexpected listing transaction"); return wire;
     }
-    private boolean validSignature(byte[] raw, int n) throws Exception {
-        if (n == 0 || 107 + n > raw.length) return false;
-        for (int i = 107 + n; i < raw.length; i++) if (raw[i] != 0) return false;
-        byte[] prefix = Base64.decode("MCowBQYDK2VwAyEA", Base64.DEFAULT);
-        byte[] spki = Arrays.copyOf(prefix, 44); System.arraycopy(address, 0, spki, 12, 32);
-        java.security.Signature verifier = java.security.Signature.getInstance("Ed25519");
-        verifier.initVerify(java.security.KeyFactory.getInstance("Ed25519").generatePublic(new java.security.spec.X509EncodedKeySpec(spki)));
-        verifier.update(bytes("NEIRO069-MSG1\0")); verifier.update(recordBytes); verifier.update(key(OperatorKey.MAINNET));
-        verifier.update(raw, 43, n);
-        return verifier.verify(raw, 43 + n, 64);
+    ListingRecord.Verified readRecord() throws Exception {
+        JSONObject result = (JSONObject) rpc("getMultipleAccounts", new JSONArray()
+            .put(records.addresses()).put(finalized().put("encoding", "base64")));
+        return records.select(result.getJSONArray("value"), 0);
     }
     boolean hasPublishedUrl;
     long closePreview() throws Exception {
-        hasPublishedUrl = false;
         Chain.checkMainnet(rpc);
-        JSONObject account = ((JSONObject) rpc("getAccountInfo", new JSONArray().put(record).put(finalized().put("encoding", "base64")))).optJSONObject("value");
-        if (account == null) return 0;
-        require(PROGRAM.equals(account.getString("owner")) && !account.getBoolean("executable"), "Unexpected listing owner");
-        byte[] raw = Base64.decode(account.getJSONArray("data").getString(0), Base64.DEFAULT);
-        require(raw.length == 733 && raw[0] == 1 && Arrays.equals(address, Arrays.copyOfRange(raw, 1, 33)), "Unexpected listing authority");
-        int n = (raw[41] & 255) | ((raw[42] & 255) << 8);
-        try {
-            if (Arrays.equals(bytes("NEIRO069"), Arrays.copyOfRange(raw, 33, 41)) && validSignature(raw, n)) {
-                JSONObject body = new JSONObject(new String(raw, 43, n, StandardCharsets.UTF_8));
-                hasPublishedUrl = (body.optInt("v") == 6 || body.optInt("v") == 5) && url.equals(body.optString("url"))
-                    && payer.equals(body.optString("operator")) && payer.equals(body.optString("payment"))
-                    && OperatorKey.MAINNET.equals(body.optString("genesis")) && Chain.NEIRO.equals(body.optString("mint"));
-            }
-        } catch (JSONException | java.security.GeneralSecurityException ignored) {}
-        return account.getLong("lamports");
+        ListingRecord.Verified current = readRecord();
+        hasPublishedUrl = current != null && url.equals(current.body.getString("url"));
+        if (current == null) return 0;
+        record = current.record;
+        seed = current.seed;
+        return current.account.getLong("lamports");
     }
-    String closeRecord(long approvedRent, long approvedAtaRent) throws Exception {
+    String closeRecord(long approvedRent) throws Exception {
         synchronized (LOCK) {
             if (journal.contains("pending")) return recover(false);
-            long refund = closePreview(); if (refund == 0) return "No on-chain listing remains.";
-            FeeAccount ata = FeeAccount.read(this);
-            require(ata.tokens.signum() == 0, "Withdraw NEIRO before leaving.");
-            require(ata.exists == (approvedAtaRent > 0) && (!ata.exists || ata.rent >= approvedAtaRent), "NEIRO account changed. Review again.");
-            require(refund >= approvedRent, "Rent balance changed. Review again.");
+            String reviewedRecord = record;
+            long refund = closePreview();
+            if (refund == 0) return "No on-chain listing remains.";
+            require(record.equals(reviewedRecord) && refund == approvedRent, "Listing changed. Review the refund again.");
             JSONObject latest = ((JSONObject) rpc("getLatestBlockhash", new JSONArray().put(finalized()))).getJSONObject("value");
-            byte[] raw = Base64.decode(Engine.setupWire(address, latest.getString("blockhash"), new byte[0], new byte[0], -1, true, ata.exists), Base64.DEFAULT);
+            byte[] raw = Base64.decode(Engine.setupWire(address, latest.getString("blockhash"), new byte[0], new byte[0], -1, true, false, seed), Base64.DEFAULT);
             require(raw[0] == 1 && raw.length <= 1232, "Invalid close transaction");
             byte[] message = Arrays.copyOfRange(raw, 65, raw.length);
             long price = ((JSONObject) rpc("getFeeForMessage", new JSONArray().put(b64(message)).put(finalized()))).getLong("value");
@@ -226,6 +211,14 @@ final class Listing {
         Object result = rpc("sendTransaction", new JSONArray().put(p.getString("wire")).put(new JSONObject().put("encoding", "base64").put("skipPreflight", false).put("preflightCommitment", "finalized")));
         require(p.getString("signature").equals(result), "Check saved signature before retrying");
         return "Submitted " + result + ". Tap Check listing submission to verify finality.";
+    }
+    // Never hold the journal lock while a WebSocket waits for a slot.
+    String awaitReceipt() throws Exception {
+        String value = journal.getString("pending", null);
+        if (value == null) return recover(false);
+        String signature = new JSONObject(value).getString("signature");
+        Engine.waitSignature(rpc, signature, "finalized", 25_000);
+        return recover(false);
     }
     String recover(boolean retry) throws Exception {
         synchronized (LOCK) {

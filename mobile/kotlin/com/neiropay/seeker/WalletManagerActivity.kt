@@ -20,6 +20,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -32,7 +33,7 @@ import kotlinx.coroutines.withContext
 import java.io.IOException
 import javax.crypto.AEADBadTagException
 
-private enum class Form { List, Create, Switch, Backup, Restore, RestoreChoice, ImportWords, Words, Privy }
+private enum class Form { List, Create, Switch, Backup, Restore, RestoreChoice, ImportWords, Words, Privy, Cloud }
 
 class WalletManagerActivity : ComponentActivity() {
     private val catalog by lazy { WalletCatalog(this) }
@@ -81,8 +82,14 @@ class WalletManagerActivity : ComponentActivity() {
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        if (form == Form.Cloud) outState.putBoolean("registerCloud",true)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState?.getBoolean("registerCloud") == true) form = Form.Cloud
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         setContent { NpnTheme { Content() } }
         task { refresh() }
@@ -110,8 +117,8 @@ class WalletManagerActivity : ComponentActivity() {
             List(entries.length()) { i ->
                 val row = entries.getJSONObject(i)
                 val address = row.getString("address")
-                val remote = WalletCatalog.privy(row)
-                MobileWallet(row.getString("name"), address, !row.has("alias") && !remote, address == active, row.optBoolean("removed"), remote, WalletCatalog.mayHavePhrase(row))
+                val remote = WalletCatalog.remote(row)
+                MobileWallet(row.getString("name"), address, !row.has("alias") && !remote, address == active, row.optBoolean("removed"), remote, WalletCatalog.mayHavePhrase(row), if (row.optString("provider") == "gcp") "Google Cloud KMS" else "Privy")
             }
         }
         loaded = true
@@ -159,6 +166,7 @@ class WalletManagerActivity : ComponentActivity() {
             Form.Restore, Form.RestoreChoice, Form.ImportWords -> "Restore wallet"
             Form.Words -> "Recovery phrase"
             Form.Privy -> "Connect Privy"
+            Form.Cloud -> "Google Cloud KMS"
         }
         val notifications = remember { SnackbarHostState() }
         LaunchedEffect(message,form) {
@@ -196,7 +204,8 @@ class WalletManagerActivity : ComponentActivity() {
                         }
                     }, onCreate = { message = ""; form = Form.Create },
                         onImport = { message = ""; form = Form.RestoreChoice },
-                        onPrivy = { message = ""; form = Form.Privy })
+                        onPrivy = { message = ""; form = Form.Privy },
+                        onCloud = { message = ""; form = Form.Cloud })
                     Form.Create, Form.Restore -> key(form) {
                         val restore = form == Form.Restore
                         var name by remember { mutableStateOf("Wallet ${wallets.size + 1}") }
@@ -247,6 +256,7 @@ class WalletManagerActivity : ComponentActivity() {
                         }) { Text("Restore wallet") }
                     }
                     Form.Privy -> PrivyForm()
+                    Form.Cloud -> CloudForm()
                     Form.Switch -> target?.let { wallet ->
                         Text(wallet.name, style = MaterialTheme.typography.titleMedium)
                         Text(wallet.address)
@@ -294,14 +304,15 @@ class WalletManagerActivity : ComponentActivity() {
         var acknowledged by remember(wallet.address, action) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = { dialog = null },
             icon = { Icon(painterResource(if (delete) R.drawable.ms_warning else R.drawable.ms_account_balance_wallet), null) },
-            title = { Text(when { details -> wallet.name; delete && wallet.remote -> "Forget Privy connection?"; delete -> "Delete private key?"; else -> "Remove from list?" }) },
+            title = { Text(when { details -> wallet.name; delete && wallet.remote -> "Forget ${wallet.provider} connection?"; delete -> "Delete private key?"; else -> "Remove from list?" }) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (!details) Text(wallet.name, style = MaterialTheme.typography.titleSmall)
                     SelectionContainer { Text(wallet.address, style = MaterialTheme.typography.bodySmall.mono()) }
                     Text(when {
-                        wallet.remote && details -> "Privy holds the signing key. Reconnect this wallet using your own Privy account."
-                        wallet.remote && delete -> "This removes the saved Privy credentials from this app. The wallet stays with Privy."
+                        wallet.remote && details -> "${wallet.provider} holds the signing key. Reconnect through your provider."
+                        wallet.remote && delete && wallet.provider == "Google Cloud KMS" -> "The signing key stays in Google Cloud. This deletes the phone credential. Revoke its public certificate in Google IAM too."
+                        wallet.remote && delete -> "This removes the device credential. The wallet stays with ${wallet.provider}."
                         wallet.remote -> "This connection can be restored from Removed wallets."
                         details && wallet.recoverable -> "Android Keystore protects this wallet on your phone. Export an encrypted backup to recover it elsewhere."
                         details -> "The private key was created inside this phone’s secure hardware. Android can sign there, but cannot read or copy the key for a backup."
@@ -330,7 +341,7 @@ class WalletManagerActivity : ComponentActivity() {
                                 if (delete) catalog.deleteRemoved(wallet.address) else catalog.remove(wallet.address)
                             }
                             refresh(); setResult(RESULT_OK)
-                            message = if (delete && wallet.remote) "Privy connection forgotten." else if (delete) "Key deleted from this device." else "Wallet moved to Removed wallets."
+                            message = if (delete && wallet.remote) "Remote connection forgotten." else if (delete) "Key deleted from this device." else "Wallet moved to Removed wallets."
                         }
                     }
                     if (delete) authorize("Permanently delete ${wallet.name}", approved = applyChange) else applyChange()
@@ -339,6 +350,129 @@ class WalletManagerActivity : ComponentActivity() {
                         color = if (delete && acknowledged) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified)
                 }
             })
+    }
+
+    @Composable private fun CloudForm() {
+        // Only public identifiers survive an activity restart in the Google console.
+        var account by rememberSaveable { mutableStateOf("") }
+        var version by rememberSaveable { mutableStateOf("") }
+        var fields by rememberSaveable { mutableStateOf(false) }
+        var parts by rememberSaveable { mutableStateOf(arrayOf("", "", "", "", "")) }
+        var registering by rememberSaveable { mutableStateOf(false) }
+        var file by rememberSaveable { mutableStateOf("") }
+        var existing by rememberSaveable { mutableStateOf(false) }
+        val wide = Modifier.fillMaxWidth()
+        fun edit() { registering = false; file = ""; existing = false; message = "" }
+        fun openGoogle(url: String) {
+            try {
+                startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
+            } catch (_: android.content.ActivityNotFoundException) {
+                message = "Open Google Cloud Console in a browser."
+            }
+        }
+        fun verify() {
+            val email = account
+            val path = version
+            authorize("Verify Google Cloud wallet", approved = {
+                task {
+                    val address = withContext(Dispatchers.IO) { catalog.connectCloud(email,path) }
+                    refresh()
+                    target = wallets.first { it.address == address }
+                    setResult(RESULT_OK)
+                    form = if (target?.active == true) Form.List else Form.Switch
+                    message = "Google verified the signature. No SOL spent."
+                }
+            })
+        }
+        if (!registering) {
+            Text("Choose your signing key", style = MaterialTheme.typography.titleLarge)
+            Text("Use an Ed25519 key in your own Google Cloud project. This phone connects directly to Google.")
+            if (fields) {
+                listOf("Project ID", "Location", "Key ring", "Key name", "Version number").forEachIndexed { index, label ->
+                    OutlinedTextField(parts[index], { raw ->
+                        val id = raw.trim()
+                        if (id.length <= 128 && id.all { it.isLetterOrDigit() || it in "_-" }) {
+                            parts = parts.copyOf().also { it[index] = id }
+                            message = ""
+                        } else message = "Enter the public name only."
+                    }, enabled = !busy, singleLine = true, label = { Text(label) }, modifier = wide,
+                        keyboardOptions = KeyboardOptions(keyboardType = if (index == 4) KeyboardType.Number else KeyboardType.Text))
+                }
+            } else {
+                OutlinedTextField(version, { raw ->
+                    val path = raw.trim()
+                    if (path.length <= 768 && path.all { it.isLetterOrDigit() || it in "/_-:." }) {
+                        version = path; message = ""
+                    } else { version = ""; message = "Paste the public key version name only." }
+                }, label = { Text("Key version name") }, modifier = wide, enabled = !busy, maxLines = 5,
+                    supportingText = { Text("Copy the resource name from the key’s Versions tab.") })
+            }
+            TextButton(enabled = !busy, onClick = {
+                if (fields) version = if (parts.all { it.isNotBlank() }) parts.joinToString("/") else ""
+                else if (version.isNotBlank()) {
+                    val segments = runCatching { CloudKms.resourceName(version).split("/") }.getOrNull()
+                    parts = Array(5) { segments?.get(2*it+1) ?: "" }
+                }
+                fields = !fields; message = ""
+            }) { Text(if (fields) "Paste key version instead" else "Enter details separately") }
+            OutlinedTextField(account, { raw ->
+                val email = raw.trim()
+                if (email.length <= 160 && email.all { it.isLetterOrDigit() || it in "@.-" }) {
+                    account = email; message = ""
+                } else { account = ""; message = "Use the service account email only." }
+            }, enabled = !busy, singleLine = true, label = { Text("Service account email") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = wide,
+                supportingText = { Text("Use a dedicated account allowed to read the public key and sign with this key only.") })
+            Button(modifier = wide, enabled = !busy && account.isNotBlank() &&
+                (if (fields) parts.all { it.isNotBlank() } else version.isNotBlank()), onClick = {
+                task {
+                    val name = CloudKms.resourceName(if (fields) parts.joinToString("/") else version)
+                    val email = account
+                    existing = withContext(Dispatchers.IO) { CloudKms.registeredLocally(email,name) }
+                    version = name
+                    registering = true
+                }
+            }) { Text("Continue") }
+            TextButton(enabled = !busy, onClick = { openGoogle("https://console.cloud.google.com/security/kms/keyrings") }) {
+                Text("Find key in Google Cloud")
+            }
+            return
+        }
+        BackHandler(enabled = !busy) { edit() }
+        val ids = version.split("/")
+        Text("Link this phone", style = MaterialTheme.typography.titleLarge)
+        FilledTonalButton(enabled = !busy, onClick = { edit() }) { Text("Change key or account") }
+        Text("Key " + ids[7] + " · Version " + ids[9], style = MaterialTheme.typography.titleMedium)
+        SelectionContainer { Text(account) }
+        if (existing || file.isNotEmpty()) {
+            if (file.isNotEmpty()) {
+                Text("In Google Cloud, select this service account. Choose Keys → Add key → Upload existing key.")
+                Text("Upload " + file + " from Downloads, then return here.", style = MaterialTheme.typography.bodyMedium)
+                OutlinedButton(modifier = wide, enabled = !busy, onClick = {
+                    openGoogle(CloudKms.iamUrl(account,version))
+                }) { Text("Open Google Cloud") }
+            } else {
+                Text("This phone has a certificate. Verify your connection or save it again if you still need to register it.")
+            }
+            Button(modifier = wide, enabled = !busy, onClick = { verify() }) { Text("Verify wallet") }
+            Text("Checks an off-chain signature. No SOL spent. You’ll review the address before switching.",
+                style = MaterialTheme.typography.bodySmall)
+        } else {
+            Text("Save this phone’s public certificate, then register it with Google. The private credential stays in Android Keystore.")
+        }
+        val save = {
+            authorize("Save public certificate", approved = {
+                task {
+                    file = withContext(Dispatchers.IO) { CloudKms.saveCertificate(applicationContext,account,version) }
+                }
+            })
+        }
+        if (existing || file.isNotEmpty()) {
+            TextButton(enabled = !busy, onClick = save) { Text("Save public certificate again") }
+        } else {
+            Button(modifier = wide, enabled = !busy, onClick = save) { Text("Save to Downloads") }
+            Text("Google must allow public key uploads for this account.", style = MaterialTheme.typography.bodySmall)
+        }
     }
 
     @Composable private fun PrivyForm() {

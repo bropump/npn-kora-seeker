@@ -72,9 +72,8 @@ public class OperatorService extends Service {
         String payer = MainActivity.base58(operatorKey.address);
         Listing entry = new Listing(this, rpc, publicAddress(relayOrigin), publicAddress(socketOrigin), peerToken, payer);
         Chain.checkMainnet(rpc);
-        JSONObject result = (JSONObject) Chain.call(rpc, "getAccountInfo", new org.json.JSONArray()
-            .put(entry.record).put(new JSONObject().put("encoding","base64").put("commitment","finalized")));
-        return result.get("value");
+        ListingRecord.Verified current = entry.readRecord();
+        return current == null ? JSONObject.NULL : current.account;
     }
     private boolean managedRelay() {
         return Relay.DEFAULT_ORIGIN.equals(relayOrigin);
@@ -134,7 +133,7 @@ public class OperatorService extends Service {
             if (stopping || tls == null || relayOrigin.isEmpty()) return;
             if ((nodeRoutes || !managedRelay()) && !"Connected".equals(connectedState)) {
                 writeMembership("Connecting your URL…");
-                scheduleBootstrapRetry();
+                // The authenticated relay callback resumes membership verification.
                 return;
             }
             String key = MainActivity.base58(operatorKey.address), url = publicAddress(relayOrigin);
@@ -163,10 +162,48 @@ public class OperatorService extends Service {
             long cost = entry.setupCost();
             long reserve = Chain.rentExemption(sessionRpc, 0);
             writeMembership(balance < cost + reserve ? "Fund SOL · " + entry.fundingTerms() : entry.recordMatches ? "Set up NEIRO fee account" : "Ready to list · approve setup");
-            scheduleBootstrapRetry();
+            if (!watchingAccounts) scheduleBootstrapRetry();
+        } catch (RelayVerifier.UpgradeRequired upgrade) {
+            updateRelay(false);
+            writeMembership("Upgrade relay · " + upgrade.getMessage());
         } catch (Exception e) {
             writeMembership("Checking mainnet listing…");
             scheduleBootstrapRetry();
+        }
+    }
+
+    private volatile AccountWatch accountWatch;
+    private volatile boolean watchingAccounts;
+    private final java.util.concurrent.atomic.AtomicBoolean recheckQueued = new java.util.concurrent.atomic.AtomicBoolean();
+
+    private void watchMembership() throws Exception {
+        String payer = MainActivity.base58(operatorKey.address);
+        String feeAccount = Engine.feeAddress(operatorKey.address);
+        ListingRecord records = new ListingRecord(identity.id, payer, "");
+        accountWatch = new AccountWatch(sessionRpc, "finalized", new AccountWatch.Listener() {
+            @Override public void status(boolean ready) {
+                boolean previous = watchingAccounts;
+                watchingAccounts = ready;
+                if (ready || previous) scheduleAccountCheck();
+            }
+            @Override public void changed(String account, boolean removed) {
+                // Routine balance changes on a listed operator need no membership query.
+                if (checkedRelay != null && (payer.equals(account) || (feeAccount.equals(account) && !removed))) return;
+                checkedRelay = null;
+                scheduleAccountCheck();
+            }
+        }, records.deviceRecord, records.legacyRecord, payer, feeAccount);
+    }
+
+    private void scheduleAccountCheck() {
+        if (stopping || membership.isShutdown() || !recheckQueued.compareAndSet(false, true)) return;
+        try {
+            membership.schedule(() -> {
+                recheckQueued.set(false);
+                syncMembership();
+            }, 200, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.RejectedExecutionException stopped) {
+            recheckQueued.set(false);
         }
     }
 
@@ -213,6 +250,7 @@ public class OperatorService extends Service {
         tls = new PeerTls(port);
         node.value.put("pem", tls.pem);
         writeOperatorInfo();
+        watchMembership();
         prewarmHotCaches();
         relayStatus(relayOrigin.isEmpty() ? "Disabled" : "Awaiting listing");
         updateRelay(false);
@@ -378,8 +416,18 @@ public class OperatorService extends Service {
             socketOrigin = PhoneRelay.transport(this, settings, relayOrigin, payer);
             sharedRoutes = Relay.DEFAULT_ORIGIN.equals(relayOrigin) || settings.optBoolean("sharedRoutes", false); publicPayments = settings.optBoolean("publicPayments", false); node.value.put("publicPayments", publicPayments); operatorKey = key; peerToken = token;
             if (!relayOrigin.isEmpty()) node.value.put("url", publicAddress(relayOrigin));
-            String result = Engine.run(this, settings.getString("config"), rpc, OperatorKey.MAINNET, key, key.address, token, "");
-            if (!stopping) throw new IllegalStateException(result == null || result.isEmpty() ? "Kora exited" : result);
+            java.util.concurrent.atomic.AtomicBoolean cacheFailed = new java.util.concurrent.atomic.AtomicBoolean();
+            try (OperatorRedis cache = OperatorRedis.start(this, () -> {
+                cacheFailed.set(true);
+                Engine.stop();
+            })) {
+                if (stopping) return;
+                String result = Engine.run(this, settings.getString("config"), rpc, OperatorKey.MAINNET,
+                        key, key.address, token, new ListingRecord(identity.id, payer, "").seed, cache.endpoint());
+                if (cacheFailed.get()) throw new IllegalStateException("Redis stopped repeatedly. Restart the operator.");
+                if (!stopping) throw new IllegalStateException(result == null || result.isEmpty()
+                        ? "Kora exited" : result.replace(cache.endpoint(), "[private]"));
+            }
         } catch (Throwable failure) {
             if (!stopping) {
                 String message = failure.getMessage();
@@ -395,6 +443,7 @@ public class OperatorService extends Service {
     }
     @Override public void onDestroy() {
         stopping = true;
+        if (accountWatch != null) accountWatch.close();
         membership.shutdownNow();
         Engine.closeSignatureWs();
         Engine.stop();

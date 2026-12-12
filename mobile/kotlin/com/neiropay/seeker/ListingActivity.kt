@@ -21,7 +21,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.concurrent.Executors
 
-internal enum class Stage { Checking, Ready, Fund, Withdraw, Retry, Done, Pending, Authorizing, Submitting }
+internal enum class Stage { Checking, Ready, Fund, Retry, Done, Pending, Authorizing, Submitting }
 internal data class Review(
     val stage: Stage = Stage.Checking,
     val rent: String? = null,
@@ -38,12 +38,13 @@ internal data class Review(
     val canResend: Boolean = false
 )
 
-internal fun listingReceiptUpdates(initial: Review, readReceipt: () -> Review) = flow {
+internal fun listingReceiptUpdates(initial: Review, waitForChange: (() -> Review)? = null, readReceipt: () -> Review) = flow {
     var current = initial
     var interval = 2_000L
+    var first = true
     while (current.stage == Stage.Pending) {
         try {
-            current = readReceipt()
+            current = if (!first && waitForChange != null) waitForChange() else readReceipt()
             interval = 2_000L
         } catch (e: CancellationException) {
             throw e
@@ -52,7 +53,8 @@ internal fun listingReceiptUpdates(initial: Review, readReceipt: () -> Review) =
             interval = (interval * 2).coerceAtMost(30_000L)
         }
         emit(current)
-        if (current.stage == Stage.Pending) delay(interval)
+        if (current.stage == Stage.Pending && (waitForChange == null || !first)) delay(interval)
+        first = false
     }
 }
 
@@ -64,8 +66,6 @@ class ListingActivity : ComponentActivity() {
     private var terms = ""
     private var maxDebit = 0L
     private var refund = 0L
-    private var tokenRefund = 0L
-    private var sweep = ""
     private var auth: CancellationSignal? = null
     private val fund = registerForActivityResult(androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()) { load() }
 
@@ -77,7 +77,9 @@ class ListingActivity : ComponentActivity() {
                 val operator = listing ?: return@LaunchedEffect
                 if (screen.stage == Stage.Pending) {
                     repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        listingReceiptUpdates(screen) {
+                        listingReceiptUpdates(screen, waitForChange = {
+                            receipt(operator, operator.awaitReceipt())
+                        }) {
                             synchronized(Listing.LOCK) { receipt(operator, operator.recover(false)) }
                         }.flowOn(Dispatchers.IO).collect { result ->
                             if (screen.stage == Stage.Pending) show(result)
@@ -118,14 +120,7 @@ class ListingActivity : ComponentActivity() {
                 if (leaving) {
                     refund = operator.closePreview()
                     if (refund == 0L) quote = Review(Stage.Done, message = "This operator has no listing to remove.")
-                    else {
-                        val ata = FeeAccount.read(operator)
-                        tokenRefund = if (ata.exists) ata.rent else 0
-                        sweep = ata.tokens.toBigDecimal(6).stripTrailingZeros().toPlainString()
-                        quote = Review(if (ata.tokens.signum() > 0) Stage.Withdraw else Stage.Ready, rent = sol(refund),
-                            fee = sol(10000), total = sol(Math.addExact(refund, tokenRefund)), ataRent = sol(tokenRefund),
-                            message = if (ata.tokens.signum() > 0) "Withdraw your $sweep NEIRO before closing the account." else "")
-                    }
+                    else quote = Review(Stage.Ready, rent = sol(refund), fee = sol(10000), total = sol(refund))
                 } else {
                     operator.prepare()
                     if (operator.unchanged) {
@@ -167,7 +162,6 @@ class ListingActivity : ComponentActivity() {
         when (screen.stage) {
             Stage.Ready -> approve()
             Stage.Fund -> fund.launch(Intent(this, OwnerActivity::class.java).putExtra("fund", true))
-            Stage.Withdraw -> fund.launch(Intent(this, OwnerActivity::class.java).putExtra("neiro", true).putExtra("amount", sweep))
             Stage.Pending -> finish()
             Stage.Retry -> load()
             Stage.Done -> finish()
@@ -231,7 +225,7 @@ class ListingActivity : ComponentActivity() {
         worker.execute {
             try {
                 val next = synchronized(Listing.LOCK) {
-                    val result = if (!approved) operator.recover(retry) else if (leaving) operator.closeRecord(refund, tokenRefund) else operator.publish(terms, maxDebit)
+                    val result = if (!approved) operator.recover(retry) else if (leaving) operator.closeRecord(refund) else operator.publish(terms, maxDebit)
                     receipt(operator, result)
                 }
                 show(next)
