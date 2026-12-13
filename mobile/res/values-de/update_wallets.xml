@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">Aktualisiere NPN ohne Deinstallation, damit deine Wallets erhalten bleiben. Bewahre ein separates Backup auf.</string>
+    <string name="up_exported">Verschlüsseltes Backup auf diesem Gerät exportiert</string>
+    <string name="up_unknown">Kein Backup auf diesem Gerät bestätigt</string>
+    <string name="up_bound">Gerätegebundener Schlüssel · Kein Export möglich</string>
+    <string name="up_remote">Externer Signaturdienst · Bewahre deinen Zugang zum Anbieter auf</string>
+    <string name="up_unavailable">Backup-Status nicht verfügbar</string>
+</resources>

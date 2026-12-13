@@ -1,11 +1,12 @@
 package com.neiropay.seeker
 
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -25,7 +26,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.SheetValue
@@ -39,11 +39,9 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.LiveRegionMode
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
@@ -60,11 +58,11 @@ internal fun PriceFeedControls(
     onOpenKey: (JupiterKeySheetMode) -> Unit
 ) {
     val checking = state.diagPrice.status == DiagStatus.Running
-    Column(Modifier.fillMaxWidth().selectableGroup()) {
-        FeedOption("NPN", "Free · price.neiropay.app", state.feedProvider == PriceFeed.NPN, !checking) {
+    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        SettingsOption("NPN", stringResource(R.string.ui_free_price_neiropay_app), state.feedProvider == PriceFeed.NPN, !checking) {
             callbacks.onSelectPriceFeed(PriceFeed.NPN)
         }
-        FeedOption("Jupiter", if (state.hasJupiterKey) "API key saved" else "Requires an API key",
+        SettingsOption("Jupiter", if (state.hasJupiterKey) stringResource(R.string.ui_api_key_saved) else stringResource(R.string.ui_requires_an_api_key),
             state.feedProvider == PriceFeed.JUPITER, !checking) {
             if (state.hasJupiterKey) callbacks.onSelectPriceFeed(PriceFeed.JUPITER)
             else onOpenKey(JupiterKeySheetMode.SelectJupiter)
@@ -75,27 +73,10 @@ internal fun PriceFeedControls(
     FlowRow(modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
         TextButton(onClick = { onOpenKey(JupiterKeySheetMode.Manage) }, enabled = !checking) {
-            Text(if (state.hasJupiterKey) "Manage Jupiter key" else "Add Jupiter key")
+            Text(if (state.hasJupiterKey) stringResource(R.string.ui_manage_jupiter_key) else stringResource(R.string.ui_add_jupiter_key))
         }
         OutlinedButton(onClick = callbacks::onCheckPrice, enabled = !checking) {
-            Text("Check price")
-        }
-    }
-}
-
-@Composable
-private fun FeedOption(title: String, detail: String, selected: Boolean, enabled: Boolean, onSelect: () -> Unit) {
-    Row(
-        Modifier.fillMaxWidth().clip(MaterialTheme.shapes.medium)
-            .selectable(selected = selected, enabled = enabled, role = Role.RadioButton, onClick = onSelect)
-            .heightIn(min = 64.dp).padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(16.dp)
-    ) {
-        RadioButton(selected = selected, enabled = enabled, onClick = null)
-        Column {
-            Text(title, style = MaterialTheme.typography.bodyLarge)
-            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(stringResource(R.string.ui_check_price))
         }
     }
 }
@@ -122,6 +103,7 @@ internal fun JupiterKeySheet(
     val editing = !state.hasJupiterKey || replacing
     val selecting = mode == JupiterKeySheetMode.SelectJupiter
     val verifying = state.keyResult.status == DiagStatus.Running
+    val context = androidx.compose.ui.platform.LocalContext.current
     val focus = LocalFocusManager.current
     DisposableEffect(Unit) {
         onDispose {
@@ -137,13 +119,13 @@ internal fun JupiterKeySheet(
             verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 val title = when {
-                    replacing -> "Replace Jupiter key"
-                    editing -> "Add Jupiter key"
-                    else -> "Jupiter API key"
+                    replacing -> stringResource(R.string.ui_replace_jupiter_key)
+                    editing -> stringResource(R.string.ui_add_jupiter_key)
+                    else -> stringResource(R.string.ui_jupiter_api_key)
                 }
                 Text(title, Modifier.weight(1f).semantics { heading() }, style = MaterialTheme.typography.headlineSmall)
                 IconButton(onClick = onDismiss) {
-                    Icon(painterResource(R.drawable.ms_close), contentDescription = "Close", modifier = Modifier.size(24.dp))
+                    Icon(painterResource(R.drawable.ms_close), contentDescription = stringResource(R.string.ui_close), modifier = Modifier.size(24.dp))
                 }
             }
             if (editing) {
@@ -152,13 +134,13 @@ internal fun JupiterKeySheet(
                     value = state.feedKey,
                     onValueChange = { state.feedKey = it; state.keyResult = DiagResult() },
                     readOnly = verifying,
-                    label = { Text("API key") },
+                    shape = MaterialTheme.shapes.medium, label = { Text(stringResource(R.string.ui_api_key)) },
                     singleLine = true,
                     isError = state.keyResult.status == DiagStatus.Fail,
                     supportingText = {
                         if (hasResult) FeedFeedback(state.keyResult)
-                        else Text(if (selecting) "Kora checks the price before switching to Jupiter."
-                            else "Stored encrypted on this device.")
+                        else Text(if (selecting) stringResource(R.string.ui_kora_checks_the_price_before_switching_to)
+                            else stringResource(R.string.ui_stored_encrypted_on_this_device))
                     },
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
@@ -168,57 +150,57 @@ internal fun JupiterKeySheet(
                 FlowRow(modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                     TextButton(onClick = { focus.clearFocus(); callbacks.onVerifyJupiterKey() }, enabled = canSubmit) {
-                        Text("Verify key")
+                        Text(stringResource(R.string.ui_verify_key))
                     }
                     Button(onClick = {
                         focus.clearFocus()
                         callbacks.onSaveJupiterKey()
                         if (state.keyResult.status == DiagStatus.Pass) {
                             if (selecting) callbacks.onSelectPriceFeed(PriceFeed.JUPITER)
-                            state.postSnackbar("Jupiter key saved")
+                            state.postSnackbar(context.getString(R.string.ui_jupiter_key_saved))
                             onDismiss()
                         }
                     }, enabled = canSubmit) {
-                        Text(if (selecting) "Save and use Jupiter" else "Save key")
+                        Text(if (selecting) stringResource(R.string.ui_save_and_use_jupiter) else stringResource(R.string.ui_save_key))
                     }
                 }
             } else {
                 if (state.keyResult.status == DiagStatus.Idle) {
-                    Text("Saved on this device", style = MaterialTheme.typography.bodyMedium,
+                    Text(stringResource(R.string.ui_saved_on_this_device), style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                 } else FeedFeedback(state.keyResult)
                 FlowRow(modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.Start)) {
                     FilledTonalButton(onClick = callbacks::onVerifyJupiterKey, enabled = !verifying) {
-                        Text("Verify key")
+                        Text(stringResource(R.string.ui_verify_key))
                     }
                     OutlinedButton(onClick = { state.keyResult = DiagResult(); replacing = true }, enabled = !verifying) {
-                        Text("Replace key")
+                        Text(stringResource(R.string.ui_replace_key))
                     }
                 }
                 HorizontalDivider()
                 TextButton(onClick = { confirmDelete = true }, enabled = !verifying) {
-                    Text("Delete key", color = MaterialTheme.colorScheme.error)
+                    Text(stringResource(R.string.ui_delete_key), color = MaterialTheme.colorScheme.error)
                 }
             }
         }
     }
     if (confirmDelete) {
         AlertDialog(onDismissRequest = { confirmDelete = false },
-            title = { Text("Delete Jupiter key?") },
+            title = { Text(stringResource(R.string.ui_delete_jupiter_key)) },
             text = { Text(if (state.feedProvider == PriceFeed.JUPITER)
-                "Kora will switch to NPN and delete the key from this device."
-                else "This removes the saved key from this device.") },
-            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text("Cancel") } },
+                stringResource(R.string.ui_kora_will_switch_to_npn_and_delete)
+                else stringResource(R.string.ui_this_removes_the_saved_key_from_this)) },
+            dismissButton = { TextButton(onClick = { confirmDelete = false }) { Text(stringResource(R.string.ui_cancel)) } },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false
                     callbacks.onDeleteJupiterKey()
                     if (state.keyResult.status == DiagStatus.Pass) {
-                        state.postSnackbar("Jupiter key deleted")
+                        state.postSnackbar(context.getString(R.string.ui_jupiter_key_deleted))
                         onDismiss()
                     }
-                }) { Text("Delete key", color = MaterialTheme.colorScheme.error) }
+                }) { Text(stringResource(R.string.ui_delete_key), color = MaterialTheme.colorScheme.error) }
             })
     }
 }

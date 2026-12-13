@@ -133,7 +133,8 @@ final class WalletCatalog {
         JSONObject data;
         try { data = read(catalog); } catch (FileNotFoundException first) { return info; }
         String active = data.getString("active");
-        if (active.isEmpty()) return new JSONObject();
+        if (active.isEmpty()) return data.optBoolean("manualSelection")
+            ? new JSONObject().put("genesis", OperatorKey.MAINNET).put("manualSelection", true) : new JSONObject();
         JSONObject entry = find(data, active);
         if (!active.equals(info.optString("payer"))) info = new JSONObject();
         return info.put("genesis", OperatorKey.MAINNET).put("payer", active).put("storage", entry.getString("storage"));

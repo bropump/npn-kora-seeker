@@ -1,5 +1,4 @@
 mod activity;
-mod rpc_cache;
 mod operator_cache;
 mod swap;
 mod listing;
@@ -122,16 +121,11 @@ async fn serve(lifecycle: Lifecycle, mut config: Config, wallet: wallet::Wallet,
     config.metrics.enabled = false;
     anyhow::ensure!(genesis == "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" && rpc_url.starts_with("https://"), "An HTTPS Solana mainnet RPC is required");
     anyhow::ensure!(matches!(config.validation.price_source, kora_lib::oracle::PriceSource::Jupiter), "Mainnet operator requires Jupiter pricing");
-    let rpc_config = solana_rpc_client::rpc_client::RpcClientConfig::with_commitment(
-        solana_commitment_config::CommitmentConfig::confirmed(),
-    );
-    let sender = solana_rpc_client::http_sender::HttpSender::new_with_timeout(
+    // Kora owns caching. In particular slot and forced reads must reach the provider.
+    let rpc = Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_with_timeout_and_commitment(
         rpc_url,
         std::time::Duration::from_secs(90),
-    );
-    let rpc = Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_sender(
-        rpc_cache::CachingRpcSender::new(sender),
-        rpc_config,
+        solana_commitment_config::CommitmentConfig::confirmed(),
     ));
     anyhow::ensure!(
         rpc.get_genesis_hash().await.map_err(|_| anyhow!("Cannot verify Solana RPC network"))?.to_string() == genesis,

@@ -1,5 +1,7 @@
 package com.neiropay.seeker
 
+import androidx.compose.ui.res.stringResource
+
 import android.graphics.Bitmap
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -24,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
@@ -32,14 +34,12 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
@@ -68,13 +68,9 @@ import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import java.math.BigDecimal
-import java.math.RoundingMode
 
 internal data class OwnerConfirmDialogData(
     val title: String,
@@ -122,6 +118,13 @@ internal class OwnerScreenState {
 
     // Confirmation dialog
     var confirmDialog by mutableStateOf<OwnerConfirmDialogData?>(null)
+
+    @Composable
+    fun inputError(): String = when {
+        amount.isBlank() || hasPending -> ""
+        enteredUnits(amount, decimals()) == null -> stringResource(R.string.ui_enter_a_positive_amount_with_up_to, decimals())
+        else -> amountError
+    }
 
     fun unit(): String = if (token) "NEIRO" else "SOL"
     fun decimals(): Int = if (token) 6 else 9
@@ -171,7 +174,7 @@ private fun OwnerScreenRoot(state: OwnerScreenState, callbacks: OwnerScreenCallb
                 title = { Text(state.title, style = MaterialTheme.typography.titleLarge) },
                 navigationIcon = {
                     IconButton(onClick = callbacks::onBack) {
-                        Icon(painterResource(R.drawable.ms_arrow_back), contentDescription = "Back")
+                        Icon(painterResource(R.drawable.ms_arrow_back), contentDescription = stringResource(R.string.ui_back))
                     }
                 }
             )
@@ -190,7 +193,7 @@ private fun OwnerScreenRoot(state: OwnerScreenState, callbacks: OwnerScreenCallb
                     ) {
                         Button(
                             onClick = callbacks::onReview,
-                            enabled = !state.busy && !state.hasPending,
+                            enabled = !state.busy && !state.hasPending && state.amount.isNotBlank() && state.inputError().isEmpty(),
                             shape = CircleShape,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -205,7 +208,7 @@ private fun OwnerScreenRoot(state: OwnerScreenState, callbacks: OwnerScreenCallb
                                 Spacer(Modifier.width(10.dp))
                             }
                             Text(
-                                text = if (state.fund) "Confirm funding" else "Confirm withdrawal",
+                                text = if (state.fund) stringResource(R.string.ui_review_funding) else stringResource(R.string.ui_review_withdrawal),
                                 style = MaterialTheme.typography.titleMedium
                             )
                         }
@@ -227,7 +230,7 @@ private fun OwnerScreenRoot(state: OwnerScreenState, callbacks: OwnerScreenCallb
                     color = MaterialTheme.colorScheme.surfaceContainerLow
                 ) {
                     Text(
-                        text = state.statusText.ifBlank { "Start the operator with the intended RPC first." },
+                        text = state.statusText.ifBlank { stringResource(R.string.ui_start_the_operator_with_the_intended_rpc) },
                         style = MaterialTheme.typography.bodyLarge,
                         modifier = Modifier.padding(20.dp)
                     )
@@ -285,17 +288,17 @@ private fun OwnerScreenRoot(state: OwnerScreenState, callbacks: OwnerScreenCallb
                             )
                         }
                     }
-                    SummaryKeyValueRow("Network fee", dialog.networkFeeDisplay)
+                    SummaryKeyValueRow(stringResource(R.string.ui_network_fee), dialog.networkFeeDisplay)
                     if (dialog.rentDisplay.isNotBlank()) {
-                        SummaryKeyValueRow("Token account rent", dialog.rentDisplay)
+                        SummaryKeyValueRow(stringResource(R.string.ui_token_account_rent), dialog.rentDisplay)
                     }
                 }
             },
             dismissButton = {
-                TextButton(onClick = callbacks::onConfirmDialogDismiss) { Text("Cancel") }
+                TextButton(onClick = callbacks::onConfirmDialogDismiss) { Text(stringResource(R.string.ui_cancel)) }
             },
             confirmButton = {
-                Button(onClick = callbacks::onConfirmDialogApprove) { Text(dialog.confirmLabel) }
+                TextButton(onClick = callbacks::onConfirmDialogApprove) { Text(dialog.confirmLabel) }
             }
         )
     }
@@ -308,7 +311,6 @@ private fun TransferFormContent(
     callbacks: OwnerScreenCallbacks
 ) {
     val editable = !state.busy && !state.hasPending
-    val chipsEnabled = editable && state.maxRawAmount > 0L
 
     Column(
         modifier = modifier
@@ -346,108 +348,33 @@ private fun TransferFormContent(
                     .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = if (state.fund) "Deposit amount" else "Withdrawal amount",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    if (state.availableHeadline != "—") {
-                        Text(
-                            text = "Avail: ${state.availableHeadline}",
-                            style = MaterialTheme.typography.labelMedium.tabular(),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                    }
+                if (state.availableHeadline != "—") {
+                    Text(stringResource(R.string.ui_available, state.availableHeadline), style = MaterialTheme.typography.bodyMedium.tabular(),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-
-                OutlinedTextField(
-                    value = state.amount,
-                    onValueChange = {
-                        state.selectedChipPercent = -1
-                        callbacks.onAmountChanged(it)
-                    },
-                    enabled = editable,
-                    isError = state.amountError.isNotBlank(),
-                    supportingText = if (state.amountError.isNotBlank()) {
-                        { Text(state.amountError) }
-                    } else null,
-                    placeholder = {
-                        Text(
-                            "0.00",
-                            style = MaterialTheme.typography.headlineMedium.tabular(),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                        )
-                    },
-                    suffix = {
-                        Text(
-                            text = state.unit(),
-                            style = MaterialTheme.typography.titleMedium,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    },
-                    textStyle = MaterialTheme.typography.headlineMedium.tabular(),
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                // Quick 25% / 50% / 75% / Max FilterChips
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    listOf(25 to "25%", 50 to "50%", 75 to "75%", 100 to "Max").forEach { (pct, label) ->
-                        FilterChip(
-                            selected = state.selectedChipPercent == pct,
-                            enabled = chipsEnabled,
-                            onClick = {
-                                val maxRaw = state.maxRawAmount
-                                if (maxRaw > 0L) {
-                                    val decimals = state.decimals()
-                                    val chosen = if (pct == 100) {
-                                        TransferQuote.units(maxRaw, decimals)
-                                    } else {
-                                        BigDecimal.valueOf(maxRaw, decimals)
-                                            .multiply(BigDecimal(pct))
-                                            .divide(BigDecimal(100), decimals, RoundingMode.DOWN)
-                                            .stripTrailingZeros()
-                                            .toPlainString()
-                                    }
-                                    state.selectedChipPercent = pct
-                                    callbacks.onAmountChanged(chosen)
-                                }
-                            },
-                            label = {
-                                Text(
-                                    text = label,
-                                    style = MaterialTheme.typography.labelMedium.tabular(),
-                                    maxLines = 1
-                                )
-                            },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
+                AmountControls(
+                    if (state.fund) stringResource(R.string.ui_amount_to_fund) else stringResource(R.string.ui_amount_to_withdraw),
+                    state.amount, state.unit(), state.decimals(), state.maxRawAmount,
+                    state.selectedChipPercent, editable, state.inputError()
+                ) { value, percent ->
+                    state.selectedChipPercent = percent
+                    callbacks.onAmountChanged(value)
                 }
             }
         }
 
         // 3. Visual Route Card (From -> To)
-        val fromTitle = if (state.fund) "External wallet" else "Operator wallet"
+        val fromTitle = if (state.fund) stringResource(R.string.ui_external_wallet) else stringResource(R.string.ui_operator_wallet)
         val fromValue = if (state.fund) {
-            if (state.connectedAddress.isEmpty()) "Select wallet" else shortOwnerKey(state.connectedAddress)
+            if (state.connectedAddress.isEmpty()) stringResource(R.string.ui_select_wallet) else shortOwnerKey(state.connectedAddress)
         } else {
             shortOwnerKey(state.payerAddress)
         }
-        val toTitle = if (state.fund) "Operator wallet" else "Receiving wallet"
+        val toTitle = if (state.fund) stringResource(R.string.ui_operator_wallet) else stringResource(R.string.ui_receiving_wallet)
         val toValue = if (state.fund) {
             shortOwnerKey(state.payerAddress)
         } else {
-            if (state.connectedAddress.isEmpty()) "Select wallet" else shortOwnerKey(state.connectedAddress)
+            if (state.connectedAddress.isEmpty()) stringResource(R.string.ui_select_wallet) else shortOwnerKey(state.connectedAddress)
         }
 
         Surface(
@@ -466,18 +393,18 @@ private fun TransferFormContent(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Transfer route",
+                        text = stringResource(R.string.ui_transfer_route),
                         style = MaterialTheme.typography.titleSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     if (state.connectedAddress.isNotEmpty() && editable) {
                         TextButton(onClick = callbacks::onChangeWallet) {
-                            Text("Change wallet")
+                            Text(stringResource(R.string.ui_change_wallet))
                         }
                     }
                 }
 
-                RouteEndpointRow(tag = "FROM", title = fromTitle, value = fromValue)
+                RouteEndpointRow(tag = stringResource(R.string.ui_from), title = fromTitle, value = fromValue)
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -501,7 +428,7 @@ private fun TransferFormContent(
                     HorizontalDivider(modifier = Modifier.weight(1f), color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 }
 
-                RouteEndpointRow(tag = "TO", title = toTitle, value = toValue)
+                RouteEndpointRow(tag = stringResource(R.string.ui_to), title = toTitle, value = toValue)
 
                 if (state.fund) {
                     Spacer(Modifier.height(2.dp))
@@ -517,7 +444,7 @@ private fun TransferFormContent(
                             modifier = Modifier.size(18.dp)
                         )
                         Spacer(Modifier.width(8.dp))
-                        Text("Show deposit QR address")
+                        Text(stringResource(R.string.ui_show_deposit_qr_address))
                     }
                 }
             }
@@ -535,21 +462,21 @@ private fun TransferFormContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Text(
-                    text = "Balance & network fees",
+                    text = stringResource(R.string.ui_balance_network_fees),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (state.availableHeadline != "—") {
-                    SummaryKeyValueRow("Available", state.availableHeadline)
+                    SummaryKeyValueRow(stringResource(R.string.ui_available_2), state.availableHeadline)
                 }
                 if (state.availableFeeSol.isNotBlank()) {
-                    SummaryKeyValueRow("Available for fees", state.availableFeeSol)
+                    SummaryKeyValueRow(stringResource(R.string.ui_available_for_fees), state.availableFeeSol)
                 }
                 if (state.networkFeeText.isNotBlank()) {
-                    SummaryKeyValueRow("Network fee", state.networkFeeText)
+                    SummaryKeyValueRow(stringResource(R.string.ui_network_fee), state.networkFeeText)
                 }
                 if (state.accountRentText.isNotBlank()) {
-                    SummaryKeyValueRow("Token account rent", state.accountRentText)
+                    SummaryKeyValueRow(stringResource(R.string.ui_token_account_rent), state.accountRentText)
                 }
                 if (state.availableSummary.isNotBlank()) {
                     Text(
@@ -588,7 +515,7 @@ private fun TransferFormContent(
                         }
                     }
                     if (state.hasPending) {
-                        Row(
+                        FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -596,18 +523,18 @@ private fun TransferFormContent(
                                 onClick = callbacks::onCheckTransferStatus,
                                 enabled = !state.busy,
                                 shape = CircleShape,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.heightIn(min = 48.dp)
                             ) {
-                                Text("Check status", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                Text(stringResource(R.string.ui_check_status))
                             }
                             if (state.showResend) {
                                 OutlinedButton(
                                     onClick = callbacks::onResendTransfer,
                                     enabled = !state.busy,
                                     shape = CircleShape,
-                                    modifier = Modifier.weight(1f)
+                                    modifier = Modifier.heightIn(min = 48.dp)
                                 ) {
-                                    Text("Resend", maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(stringResource(R.string.ui_resend))
                                 }
                             }
                         }
@@ -685,10 +612,10 @@ private fun DepositQrContent(
         }
 
         if (!state.depositBalanceLive) {
-            TextButton(onClick = callbacks::onRefreshDeposit) { Text("Check balance") }
+            TextButton(onClick = callbacks::onRefreshDeposit) { Text(stringResource(R.string.ui_check_balance)) }
         }
         Text(
-            text = "Send SOL on Solana mainnet.",
+            text = stringResource(R.string.ui_send_sol_on_solana_mainnet),
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
@@ -708,7 +635,7 @@ private fun DepositQrContent(
                 if (bmp != null) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
-                        contentDescription = "Operator deposit address QR code",
+                        contentDescription = stringResource(R.string.ui_operator_deposit_address_qr_code),
                         modifier = Modifier.size(220.dp)
                     )
                 } else {
@@ -732,7 +659,7 @@ private fun DepositQrContent(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Operator Solana address",
+                    text = stringResource(R.string.ui_operator_solana_address),
                     style = MaterialTheme.typography.titleSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.semantics { heading() }
@@ -772,7 +699,7 @@ private fun DepositQrContent(
                     )
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (copied) "Address copied" else "Copy deposit address",
+                        text = if (copied) stringResource(R.string.ui_address_copied) else stringResource(R.string.ui_copy_deposit_address),
                         style = MaterialTheme.typography.titleSmall
                     )
                 }
@@ -793,7 +720,7 @@ private fun DepositQrContent(
                 shape = CircleShape,
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text("Check latest deposit")
+                Text(stringResource(R.string.ui_check_latest_deposit))
             }
         }
 

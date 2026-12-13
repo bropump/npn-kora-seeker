@@ -1,5 +1,7 @@
 package com.neiropay.seeker
 
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.ui.platform.LocalContext
 import kotlinx.coroutines.launch
 import androidx.activity.ComponentActivity
@@ -19,13 +21,12 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -40,6 +41,8 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.toggleable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -154,7 +157,11 @@ internal class MainScreenState {
     var refreshingBalances by mutableStateOf(false)
     var payerAddress by mutableStateOf("")
     var storageProtection by mutableStateOf("")
-    var walletCreated by mutableStateOf(false)
+    val walletCreated get() = payerAddress.isNotBlank()
+    val needsProvider get() = savedRpcUrl.isBlank() && !isActive
+    var manualSelection by mutableStateOf(false)
+    val needsWallet get() = !walletCreated && !isActive && !isTransitioning && !isErrorState && startEnabled
+    val canCreateAndStart get() = needsWallet && !needsProvider && !manualSelection
 
     // Listing
     var listingUrl by mutableStateOf("")
@@ -228,7 +235,6 @@ internal class MainScreenState {
     // Dialogs
     var tomlEditorOpen by mutableStateOf(false)
     var tomlDraft by mutableStateOf("")
-    var bunnyConfirmOpen by mutableStateOf(false)
 
     // Activity & Analytics
     var analyticsSnapshot by mutableStateOf<Earnings.AnalyticsSnapshot?>(null)
@@ -251,12 +257,12 @@ internal class MainScreenState {
         snackbarNonce++
     }
 
-    fun pricingBadge(): String {
-        if (customToml.isNotBlank()) return "Custom"
+    fun pricingBadge(custom: String = "Custom", free: String = "Free", markup: String = "${savedFees.margin.ifBlank { "50" }}% markup"): String {
+        if (customToml.isNotBlank()) return custom
         return when (savedFees.mode) {
-            "free" -> "Free"
+            "free" -> free
             "fixed" -> "${savedFees.fixed.ifBlank { "1" }} NEIRO"
-            else -> "${savedFees.margin.ifBlank { "50" }}% markup"
+            else -> markup
         }
     }
 
@@ -296,7 +302,7 @@ internal interface MainScreenCallbacks {
     fun onOpenTomlEditor()
     fun onApplyToml(toml: String)
     fun onResetTomlToForm()
-    fun onConfirmBunnyPreset()
+    fun onReviewPreset()
     fun onSavePricing()
     fun onSaveLimits()
     fun onTabSelected(index: Int)
@@ -360,30 +366,42 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
     val context = LocalContext.current
     val updates = remember { AppUpdates(context.applicationContext) }
     val updateScope = rememberCoroutineScope()
+    var download by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    val install = { download = updateScope.launch { updates.install(context) } }
     val installAccess = androidx.activity.compose.rememberLauncherForActivityResult(
         androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
     ) {
         if (context.packageManager.canRequestPackageInstalls()) {
-            updateScope.launch { updates.install(context) }
+            install()
         } else {
-            updates.error = "Allow NPN Kora to install updates to continue."
+            updates.error = context.getString(R.string.ui_allow_npn_kora_to_install_updates_to)
         }
     }
-    val startUpdate: () -> Unit = {
+    var reviewUpdate by remember { mutableStateOf(false) }
+    val startUpdate: () -> Unit = { reviewUpdate = true }
+    val continueUpdate: () -> Unit = {
+        reviewUpdate = false
         if (context.packageManager.canRequestPackageInstalls()) {
-            updateScope.launch { updates.install(context) }
+            install()
         } else {
             try {
                 installAccess.launch(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     android.net.Uri.parse("package:${context.packageName}")))
             } catch (_: android.content.ActivityNotFoundException) {
-                updates.error = "Open Android settings and allow NPN Kora to install updates."
+                updates.error = context.getString(R.string.ui_open_android_settings_and_allow_npn_kora)
             }
         }
     }
+    if (reviewUpdate) {
+        UpdateWalletReview(updates.latest, onDismiss = { reviewUpdate = false },
+            onManage = { reviewUpdate = false; callbacks.onManageWallets() },
+            onUpdate = continueUpdate)
+    }
     if (updates.downloading) {
-        AlertDialog(onDismissRequest = {}, title = { Text("Updating NPN Kora") },
-            text = { Text("Downloading version ${updates.latest} · ${updates.percent}%") }, confirmButton = {})
+        val cancel = { download?.cancel(); Unit }
+        AlertDialog(onDismissRequest = cancel, title = { Text(stringResource(R.string.ui_updating_npn_kora)) },
+            text = { Text(stringResource(R.string.ui_downloading_version, updates.latest, updates.percent)) },
+            confirmButton = { TextButton(onClick = cancel) { Text(stringResource(R.string.ui_cancel)) } })
     }
     LaunchedEffect(updates.error) {
         if (updates.error.isNotEmpty()) snackbarHostState.showSnackbar(updates.error, duration = SnackbarDuration.Short)
@@ -391,7 +409,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
     LaunchedEffect(updates) {
         updates.check(false)
         if (updates.available) {
-            val response = snackbarHostState.showSnackbar("NPN Kora ${updates.latest} is available", "Update")
+            val response = snackbarHostState.showSnackbar(context.getString(R.string.ui_npn_kora_is_available, updates.latest), context.getString(R.string.ui_update))
             if (response == androidx.compose.material3.SnackbarResult.ActionPerformed) startUpdate()
         }
     }
@@ -455,7 +473,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                                 )
                             }
                             Text(
-                                listOf("NPN Kora", "Activity", "Wallet", "Settings")[tab] + if (BuildConfig.DEBUG) " · Test" else "",
+                                listOf("NPN Kora", stringResource(R.string.ui_activity), stringResource(R.string.ui_wallet), stringResource(R.string.ui_settings))[tab] + if (BuildConfig.DEBUG) " · Test" else "",
                                 style = MaterialTheme.typography.titleLarge,
                                 maxLines = 1
                             )
@@ -485,10 +503,10 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                     tonalElevation = 0.dp
                 ) {
                     val items = listOf(
-                        Triple("Node", R.drawable.ms_dns, R.drawable.ms_dns_fill1),
-                        Triple("Activity", R.drawable.ms_bar_chart, R.drawable.ms_bar_chart_fill1),
-                        Triple("Wallet", R.drawable.ms_account_balance_wallet, R.drawable.ms_account_balance_wallet_fill1),
-                        Triple("Settings", R.drawable.ms_settings, R.drawable.ms_settings_fill1)
+                        Triple(stringResource(R.string.ui_node), R.drawable.ms_dns, R.drawable.ms_dns_fill1),
+                        Triple(stringResource(R.string.ui_activity), R.drawable.ms_bar_chart, R.drawable.ms_bar_chart_fill1),
+                        Triple(stringResource(R.string.ui_wallet), R.drawable.ms_account_balance_wallet, R.drawable.ms_account_balance_wallet_fill1),
+                        Triple(stringResource(R.string.ui_settings), R.drawable.ms_settings, R.drawable.ms_settings_fill1)
                     )
                     items.forEachIndexed { index, (label, outlined, filled) ->
                         val selected = state.selectedTab == index
@@ -512,7 +530,7 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                                     contentDescription = label
                                 )
                             },
-                            label = { Text(label, style = MaterialTheme.typography.labelMedium) }
+                            label = { Text(label, maxLines = 1, overflow = TextOverflow.Ellipsis, style = MaterialTheme.typography.labelMedium) }
                         )
                     }
                 }
@@ -539,7 +557,6 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
                         state.selectedTab = 1
                         callbacks.onTabSelected(1)
                     },
-                    onJumpToNetworkSettings = { state.focusRpcNonce++ }
                 )
                 1 -> ActivityTab(state = state, callbacks = callbacks)
                 2 -> WalletTab(state = state, callbacks = callbacks)
@@ -570,43 +587,100 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
         )
     }
 
-    if (state.bunnyConfirmOpen) {
-        AlertDialog(
-            onDismissRequest = { state.bunnyConfirmOpen = false },
-            icon = {
-                Icon(
-                    painter = painterResource(R.drawable.ms_code),
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary
-                )
+}
+
+@Composable
+private fun RpcSetup(state: MainScreenState, callbacks: MainScreenCallbacks) {
+    val npn = LocalNpnColors.current
+    val focus = LocalFocusManager.current
+    var showRpcUrl by remember { mutableStateOf(false) }
+    var help by remember { mutableStateOf(false) }
+    val result = state.verifyMainnetResult
+    val verifying = result.status == DiagStatus.Running
+    val changed = state.savedRpcUrl.isBlank() || state.rpcInput.trim() != state.savedRpcUrl
+    ExpressiveSettingsGroup(stringResource(R.string.ui_solana_mainnet), R.drawable.ms_dns, npn.withdrawWellBg, npn.withdrawWellFg) {
+        OutlinedTextField(
+            value = state.rpcInput,
+            onValueChange = { state.rpcInput = it; state.verifyMainnetResult = DiagResult() },
+            label = { Text(stringResource(R.string.ui_rpc_url)) },
+            isError = result.status == DiagStatus.Fail,
+            supportingText = {
+                Text(result.detail.ifBlank { stringResource(R.string.ui_paste_your_private_https_link) },
+                    Modifier.semantics { liveRegion = LiveRegionMode.Polite })
             },
-            title = { Text("Review NPN preset?") },
-            text = {
-                Text(
-                    "The NPN preset uses a 50% markup and caps sponsorship at 0.25 SOL per transaction."
-                )
+            placeholder = { Text("https://…") },
+            singleLine = true,
+            shape = MaterialTheme.shapes.medium,
+            visualTransformation = if (showRpcUrl) VisualTransformation.None else PasswordVisualTransformation(),
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false),
+            trailingIcon = {
+                IconButton(onClick = { showRpcUrl = !showRpcUrl }) {
+                    Icon(
+                        painter = painterResource(if (showRpcUrl) R.drawable.ms_visibility_off else R.drawable.ms_visibility),
+                        contentDescription = if (showRpcUrl) stringResource(R.string.ui_hide_rpc_url) else stringResource(R.string.ui_show_rpc_url)
+                    )
+                }
             },
-            dismissButton = {
-                TextButton(onClick = { state.bunnyConfirmOpen = false }) { Text("Cancel") }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    state.bunnyConfirmOpen = false
-                    callbacks.onConfirmBunnyPreset()
-                }) { Text("Review preset") }
-            }
+            modifier = Modifier.fillMaxWidth()
         )
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
+            TextButton(onClick = { help = true }) { Text(stringResource(R.string.ui_get_a_url)) }
+            val verify = {
+                focus.clearFocus()
+                showRpcUrl = false
+                callbacks.onVerifyMainnet()
+            }
+            val enabled = state.rpcInput.isNotBlank() && !verifying
+            if (changed) {
+                Button(enabled = enabled, onClick = verify) {
+                    Text(if (state.isActive) stringResource(R.string.ui_save_restart) else stringResource(R.string.ui_verify_save))
+                }
+            } else {
+                OutlinedButton(enabled = enabled, onClick = verify) { Text(stringResource(R.string.ui_verify_rpc)) }
+            }
+        }
+        if (help) {
+            AlertDialog(onDismissRequest = { help = false },
+                title = { Text(stringResource(R.string.ui_get_a_solana_rpc_url)) },
+                text = {
+                    Text(stringResource(R.string.ui_1_open_your_solana_provider_s_dashboard) +
+                        stringResource(R.string.ui_2_choose_a_plan_with_websockets_transaction) +
+                        stringResource(R.string.ui_3_copy_the_full_https_endpoint_including),
+                        Modifier.verticalScroll(rememberScrollState()))
+                },
+                confirmButton = { TextButton(onClick = { help = false }) { Text(stringResource(R.string.ui_got_it)) } })
+        }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
+@Composable
+private fun WalletSetup(state: MainScreenState, callbacks: MainScreenCallbacks, start: Boolean) {
+    val npn = LocalNpnColors.current
+    ExpressiveSettingsGroup(stringResource(R.string.ui_operator_wallet), R.drawable.ms_account_balance_wallet, npn.solIconBg, npn.solIconFg) {
+        Text(stringResource(R.string.ui_kora_signs_automatically_and_pays_sol_fees),
+            style = MaterialTheme.typography.bodyMedium)
+        if (start) {
+            Text(stringResource(R.string.ui_next_add_sol_and_review_listing_costs),
+                style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Button(onClick = callbacks::onStartNode, enabled = state.startEnabled, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.ui_create_wallet_start))
+            }
+            OutlinedButton(onClick = callbacks::onManageWallets, modifier = Modifier.fillMaxWidth()) {
+                Text(stringResource(R.string.ui_choose_or_restore_a_wallet))
+            }
+        } else {
+            SettingsButton(if (state.manualSelection) stringResource(R.string.ui_choose_a_wallet) else stringResource(R.string.ui_manage_wallets),
+                !state.isTransitioning, callbacks::onManageWallets)
+        }
+    }
+}
+
 @Composable
 private fun NodeTab(
     state: MainScreenState,
     callbacks: MainScreenCallbacks,
     onOpenWallet: () -> Unit,
     onOpenActivity: () -> Unit,
-    onJumpToNetworkSettings: () -> Unit
 ) {
     val npn = LocalNpnColors.current
     PullToRefreshBox(
@@ -621,13 +695,27 @@ private fun NodeTab(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-        Column(
+        if (state.needsProvider) {
+            Text(stringResource(R.string.ui_connect_to_solana), style = MaterialTheme.typography.headlineSmall, modifier = Modifier.semantics { heading() })
+            Text(stringResource(R.string.ui_kora_needs_a_provider_to_check_balances),
+                style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            RpcSetup(state, callbacks)
+        } else if (state.needsWallet) {
+            WalletSetup(state, callbacks, start = state.canCreateAndStart)
+        } else Column(
             modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
-                text = listOfNotNull("Solana mainnet", state.pricingBadge(), "Community build".takeIf { state.isCustomPackage }).joinToString(" · "),
+                text = listOfNotNull(
+                    stringResource(R.string.ui_solana_mainnet),
+                    state.pricingBadge(
+                        stringResource(R.string.ui_custom), stringResource(R.string.ui_free),
+                        stringResource(R.string.ui_markup_format, state.savedFees.margin.ifBlank { "50" })
+                    ),
+                    stringResource(R.string.ui_community_build).takeIf { state.isCustomPackage }
+                ).joinToString(" · "),
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center
@@ -636,110 +724,45 @@ private fun NodeTab(
             Text(
                 text = state.statusHeadline,
                 style = MaterialTheme.typography.headlineSmall,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
                 modifier = Modifier.semantics {
                     heading()
                     liveRegion = LiveRegionMode.Polite
                 }
             )
-            Row(
-                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                var truncated by remember(state.statusSubtitle) { mutableStateOf(false) }
-                var showDetail by remember { mutableStateOf(false) }
-                Text(
-                    text = state.statusSubtitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    textAlign = if (state.setupActionLabel.isEmpty()) TextAlign.Center else TextAlign.Start,
-                    modifier = Modifier.weight(1f).clickable(enabled = truncated) { showDetail = true },
-                    minLines = 2,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                    onTextLayout = { truncated = it.hasVisualOverflow }
-                )
-                if (showDetail) {
-                    AlertDialog(
-                        onDismissRequest = { showDetail = false },
-                        title = { Text(state.statusHeadline) },
-                        text = { Text(state.statusSubtitle) },
-                        confirmButton = { TextButton(onClick = { showDetail = false }) { Text("Close") } }
-                    )
+            Text(
+                text = state.statusSubtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = if (state.isErrorState) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().semantics { liveRegion = LiveRegionMode.Polite },
+                minLines = 2
+            )
+            if (state.setupActionLabel.isNotEmpty()) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
+                    if (state.setupActionNeedsSol && !state.relayNeedsSetup && state.walletCreated) {
+                        OutlinedButton(onClick = callbacks::onOpenDepositQr) { Text(stringResource(R.string.ui_show_qr_code)) }
+                    }
+                    Button(onClick = { if (state.relayNeedsSetup) state.focusRelayNonce++ else callbacks.onSetupAction() }) {
+                        Text(state.setupActionLabel)
+                    }
                 }
-                if (state.setupActionLabel.isNotEmpty()) {
-                    FilledTonalButton(
-                        onClick = { if (state.relayNeedsSetup) state.focusRelayNonce++ else callbacks.onSetupAction() },
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
-                    ) { Text(state.setupActionLabel, maxLines = 1, style = MaterialTheme.typography.labelLarge) }
+            } else if (state.isErrorState) {
+                TextButton(onClick = { if (state.walletCreated) state.focusRpcNonce++ else callbacks.onManageWallets() }) {
+                    Text(if (state.walletCreated) stringResource(R.string.ui_check_connection) else stringResource(R.string.ui_manage_wallets))
                 }
             }
         }
+        if (!state.walletCreated) return@Column
 
-        // Provider setup
-        AnimatedVisibility(visible = state.savedRpcUrl.isBlank()) {
-            Surface(
-                shape = RoundedCornerShape(24.dp),
-                color = npn.warningContainer,
-                contentColor = npn.onWarningContainer
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Icon(
-                            painter = painterResource(R.drawable.ms_warning),
-                            contentDescription = null,
-                            modifier = Modifier.size(22.dp)
-                        )
-                        Text(
-                            text = "Connect to Solana",
-                            style = MaterialTheme.typography.titleMedium
-                        )
-                    }
-                    Text(
-                        text = "Add a Solana mainnet RPC from your provider to start your operator.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    FilledTonalButton(
-                        onClick = onJumpToNetworkSettings,
-                        shape = CircleShape,
-                        colors = ButtonDefaults.filledTonalButtonColors(
-                            containerColor = npn.onWarningContainer,
-                            contentColor = npn.warningContainer
-                        )
-                    ) {
-                        Text("Set RPC")
-                        Spacer(Modifier.width(6.dp))
-                        Icon(
-                            painter = painterResource(R.drawable.ms_chevron_right),
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-            }
-        }
-
-        // 3. Perfectly Equal 2-Column Expressive KPI Tiles
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            maxItemsInEachRow = if (narrowLayout()) 1 else 2,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             ExpressiveKpiTile(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
+                modifier = Modifier.weight(1f),
                 containerColor = npn.solTileContainer,
                 badgeContent = {
                     Box(
@@ -761,14 +784,12 @@ private fun NodeTab(
                 unitBg = npn.solIconBg,
                 unitFg = npn.solIconFg,
                 value = stripUnit(state.solBalance, "SOL"),
-                label = "Operator SOL",
+                label = stringResource(R.string.ui_operator_sol),
                 onClick = onOpenWallet
             )
 
             ExpressiveKpiTile(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight(),
+                modifier = Modifier.weight(1f),
                 containerColor = npn.neiroTileContainer,
                 badgeContent = {
                     Box(
@@ -791,22 +812,14 @@ private fun NodeTab(
                 unitBg = npn.neiroIconBg,
                 unitFg = npn.neiroIconFg,
                 value = stripUnit(state.neiroWithdrawable, "NEIRO"),
-                label = "NEIRO available",
+                label = stringResource(R.string.ui_neiro_available),
                 onClick = onOpenWallet
             )
         }
 
         NodeActivitySummary(state, onOpenActivity)
 
-        if (state.walletCreated) {
-            QuickActionsRow(
-                walletCreated = state.walletCreated,
-                onFund = callbacks::onFundSol,
-                onWithdraw = callbacks::onWithdraw,
-                onSwap = callbacks::onOpenSwap,
-                onReceive = callbacks::onOpenDepositQr
-            )
-        }
+        QuickActionsRow(callbacks)
 
         Spacer(Modifier.height(6.dp))
         }
@@ -834,7 +847,7 @@ private fun OperatorPowerButton(state: MainScreenState, callbacks: MainScreenCal
         ) {
             Icon(
                 painter = painterResource(R.drawable.ms_power_settings_new),
-                contentDescription = if (state.isActive) "Stop operator" else "Start operator",
+                contentDescription = if (state.isActive) stringResource(R.string.ui_stop_operator) else stringResource(R.string.ui_start_operator),
                 modifier = Modifier.size(52.dp)
             )
         }
@@ -857,24 +870,24 @@ private fun NodeActivitySummary(state: MainScreenState, onOpenActivity: () -> Un
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Recent activity", style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
-                TextButton(onClick = onOpenActivity) { Text("View activity") }
+                Text(stringResource(R.string.ui_recent_activity), style = MaterialTheme.typography.titleMedium, modifier = Modifier.semantics { heading() })
+                TextButton(onClick = onOpenActivity) { Text(stringResource(R.string.ui_view_activity)) }
             }
             Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text("Fees earned", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(stringResource(R.string.ui_fees_earned), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(state.neiroEarned, style = MaterialTheme.typography.titleSmall.tabular())
             }
             HorizontalDivider()
             LatestActivityRow(
-                "Latest quote", latestQuote,
-                latestQuote?.let { if (it.feeNeiro.isNotBlank()) "${it.feeNeiro} NEIRO quoted" else "${TransferQuote.units(it.feeLamports, 9)} SOL quoted" },
-                if (waiting) "Loading…" else "No quotes yet"
+                stringResource(R.string.ui_latest_quote), latestQuote,
+                latestQuote?.let { if (it.feeNeiro.isNotBlank()) stringResource(R.string.ui_neiro_quoted, it.feeNeiro) else stringResource(R.string.ui_sol_quoted, TransferQuote.units(it.feeLamports, 9)) },
+                if (waiting) stringResource(R.string.ui_loading) else stringResource(R.string.ui_no_quotes_yet)
             )
             HorizontalDivider()
             LatestActivityRow(
-                "Latest payment", latestPayment,
-                latestPayment?.let { if (it.status == "finalized") "${it.feeNeiro} NEIRO earned" else it.status.replaceFirstChar { c -> c.uppercase() } },
-                if (waiting) "Loading…" else "No payments yet"
+                stringResource(R.string.ui_latest_payment), latestPayment,
+                latestPayment?.let { if (it.status == "finalized") stringResource(R.string.ui_neiro_earned, it.feeNeiro) else it.status.replaceFirstChar { c -> c.uppercase() } },
+                if (waiting) stringResource(R.string.ui_loading) else stringResource(R.string.ui_no_payments_yet)
             )
         }
     }
@@ -915,7 +928,7 @@ private fun NetworkListing(state: MainScreenState, callbacks: MainScreenCallback
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = "Your listing",
+                    text = stringResource(R.string.ui_your_listing),
                     style = MaterialTheme.typography.titleMedium,
                     modifier = Modifier.semantics { heading() }
                 )
@@ -952,12 +965,12 @@ private fun NetworkListing(state: MainScreenState, callbacks: MainScreenCallback
                             },
                             shape = CircleShape,
                             color = if (copiedUrl) npn.successContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                            modifier = Modifier.size(38.dp)
+                            modifier = Modifier.size(48.dp)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
                                     painter = painterResource(if (copiedUrl) R.drawable.ms_check else R.drawable.ms_content_copy),
-                                    contentDescription = if (copiedUrl) "Copied URL" else "Copy URL",
+                                    contentDescription = if (copiedUrl) stringResource(R.string.ui_copied_url) else stringResource(R.string.ui_copy_url),
                                     tint = if (copiedUrl) npn.successText else MaterialTheme.colorScheme.primary,
                                     modifier = Modifier.size(18.dp)
                                 )
@@ -974,9 +987,11 @@ private fun NetworkListing(state: MainScreenState, callbacks: MainScreenCallback
             }
 
             if (state.showReceiptButton || state.canLeave) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    maxItemsInEachRow = if (narrowLayout()) 1 else 2,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (state.showReceiptButton) {
                         FilledTonalButton(
@@ -995,10 +1010,7 @@ private fun NetworkListing(state: MainScreenState, callbacks: MainScreenCallback
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text(
-                                text = state.receiptButtonLabel,
-                                maxLines = 1
-                            )
+                            Text(state.receiptButtonLabel)
                         }
                     }
                     if (state.canLeave) {
@@ -1018,7 +1030,7 @@ private fun NetworkListing(state: MainScreenState, callbacks: MainScreenCallback
                                 modifier = Modifier.size(18.dp)
                             )
                             Spacer(Modifier.width(8.dp))
-                            Text("Leave network")
+                            Text(stringResource(R.string.ui_leave_network))
                         }
                     }
                 }
@@ -1081,10 +1093,7 @@ private fun ExpressiveKpiTile(
                         fontWeight = FontWeight.Bold,
                         letterSpacing = (-0.4).sp
                     ),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false,
-                    overflow = TextOverflow.Clip
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = label,
@@ -1099,53 +1108,48 @@ private fun ExpressiveKpiTile(
 }
 
 @Composable
-private fun QuickActionsRow(
-    walletCreated: Boolean,
-    onFund: () -> Unit,
-    onWithdraw: () -> Unit,
-    onSwap: () -> Unit,
-    onReceive: () -> Unit
-) {
+private fun narrowLayout() = LocalConfiguration.current.screenWidthDp < 360 * LocalDensity.current.fontScale
+
+@Composable
+private fun QuickActionsRow(callbacks: MainScreenCallbacks) {
     val npn = LocalNpnColors.current
-    Row(
+    FlowRow(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        maxItemsInEachRow = if (narrowLayout()) 2 else 4,
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         QuickActionSquircle(
             modifier = Modifier.weight(1f),
-            label = if (walletCreated) "Fund" else "Start",
+            label = stringResource(R.string.ui_fund),
             icon = R.drawable.ms_south_west,
             wellBg = npn.solIconBg,
             wellFg = npn.solIconFg,
-            enabled = true,
-            onClick = onFund
+            onClick = callbacks::onFundSol
         )
         QuickActionSquircle(
             modifier = Modifier.weight(1f),
-            label = "Withdraw",
+            label = stringResource(R.string.ui_withdraw),
             icon = R.drawable.ms_north_east,
             wellBg = npn.withdrawWellBg,
             wellFg = npn.withdrawWellFg,
-            enabled = walletCreated,
-            onClick = onWithdraw
+            onClick = callbacks::onWithdraw
         )
         QuickActionSquircle(
             modifier = Modifier.weight(1f),
-            label = "Swap",
+            label = stringResource(R.string.ui_swap),
             icon = R.drawable.ms_swap_horiz,
             wellBg = npn.swapWellBg,
             wellFg = npn.swapWellFg,
-            enabled = walletCreated,
-            onClick = onSwap
+            onClick = callbacks::onOpenSwap
         )
         QuickActionSquircle(
             modifier = Modifier.weight(1f),
-            label = "Receive",
+            label = stringResource(R.string.ui_receive),
             icon = R.drawable.ms_qr_code,
             wellBg = MaterialTheme.colorScheme.secondaryContainer,
             wellFg = MaterialTheme.colorScheme.onSecondaryContainer,
-            enabled = walletCreated,
-            onClick = onReceive
+            onClick = callbacks::onOpenDepositQr
         )
     }
 }
@@ -1157,13 +1161,11 @@ private fun QuickActionSquircle(
     icon: Int,
     wellBg: Color,
     wellFg: Color,
-    enabled: Boolean,
     onClick: () -> Unit
 ) {
     Surface(
         modifier = modifier,
         onClick = onClick,
-        enabled = enabled,
         shape = RoundedCornerShape(22.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
@@ -1178,21 +1180,20 @@ private fun QuickActionSquircle(
                 modifier = Modifier
                     .size(44.dp)
                     .clip(RoundedCornerShape(16.dp))
-                    .background(if (enabled) wellBg else MaterialTheme.colorScheme.surfaceContainerHigh),
+                    .background(wellBg),
                 contentAlignment = Alignment.Center
             ) {
                 Icon(
                     painter = painterResource(icon),
-                    contentDescription = label,
-                    tint = if (enabled) wellFg else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f),
+                    contentDescription = null,
+                    tint = wellFg,
                     modifier = Modifier.size(21.dp)
                 )
             }
             Text(
                 text = label,
                 style = MaterialTheme.typography.labelMedium,
-                color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                maxLines = 1
+                textAlign = TextAlign.Center
             )
         }
     }
@@ -1208,7 +1209,12 @@ private fun ListingStatusChip(badge: String) {
     }
     Surface(shape = CircleShape, color = bg, contentColor = fg) {
         Text(
-            text = badge,
+            text = stringResource(when (badge) {
+                "Listed" -> R.string.ui_listed
+                "Pending" -> R.string.ui_pending
+                "Checking" -> R.string.ui_checking_2
+                else -> R.string.ui_not_listed
+            }),
             style = MaterialTheme.typography.labelMedium,
             modifier = Modifier.padding(horizontal = 11.dp, vertical = 5.dp)
         )
@@ -1234,6 +1240,10 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+        if (!state.walletCreated) {
+            WalletSetup(state, callbacks, start = false)
+            return@Column
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1252,8 +1262,11 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         Icon(painterResource(R.drawable.ms_account_balance_wallet), null, modifier = Modifier.size(28.dp))
                         Column(Modifier.weight(1f)) {
-                            Text("Operator wallet", style = MaterialTheme.typography.titleLarge)
-                            Text("Manage wallets", style = MaterialTheme.typography.labelLarge, color = npn.heroAccent)
+                            Text(stringResource(R.string.ui_operator_wallet), style = MaterialTheme.typography.titleLarge)
+                            if (state.storageProtection.isNotBlank()) {
+                                Text(state.storageProtection, style = MaterialTheme.typography.bodySmall, color = npn.heroSubtext)
+                            }
+                            Text(stringResource(R.string.ui_manage_wallets), style = MaterialTheme.typography.labelLarge, color = npn.heroAccent)
                         }
                         Icon(painterResource(R.drawable.ms_chevron_right), null)
                     }
@@ -1262,7 +1275,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                 Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "SOL BALANCE",
+                            text = stringResource(R.string.ui_sol_balance),
                             style = MaterialTheme.typography.labelSmall,
                             color = npn.heroSubtext
                         )
@@ -1288,7 +1301,7 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
 
                     Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                         Text(
-                            text = "NEIRO AVAILABLE",
+                            text = stringResource(R.string.ui_neiro_available_2),
                             style = MaterialTheme.typography.labelSmall,
                             color = npn.heroSubtext
                         )
@@ -1339,30 +1352,16 @@ private fun WalletTab(state: MainScreenState, callbacks: MainScreenCallbacks) {
                             )
                             Icon(
                                 painter = painterResource(if (copiedAddr) R.drawable.ms_check else R.drawable.ms_content_copy),
-                                contentDescription = if (copiedAddr) "Copied" else "Copy address",
+                                contentDescription = if (copiedAddr) stringResource(R.string.ui_copied) else stringResource(R.string.ui_copy_address),
                                 tint = npn.heroAccent,
                                 modifier = Modifier.size(18.dp)
                             )
                         }
                     }
-                } else {
-                    Text(
-                        text = "Open Manage wallets to create, restore or choose a wallet.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = npn.heroSubtext
-                    )
                 }
             }
         }
-
-        // 2. 4-Action Quick Bar (Fund / Withdraw / Swap / Receive QR)
-        QuickActionsRow(
-            walletCreated = state.walletCreated,
-            onFund = callbacks::onFundSol,
-            onWithdraw = callbacks::onWithdraw,
-            onSwap = callbacks::onOpenSwap,
-            onReceive = callbacks::onOpenDepositQr
-        )
+        QuickActionsRow(callbacks)
 
         Spacer(Modifier.height(6.dp))
         }
@@ -1378,7 +1377,6 @@ private fun SettingsTab(
     startUpdate: () -> Unit
 ) {
     val npn = LocalNpnColors.current
-    var showRpcUrl by remember { mutableStateOf(false) }
     var keySheet by rememberSaveable { mutableStateOf<JupiterKeySheetMode?>(null) }
     val formEnabled = state.customToml.isBlank()
 
@@ -1393,65 +1391,18 @@ private fun SettingsTab(
         }
 
         item(key = "network") {
-            ExpressiveSettingsGroup(
-                title = "Solana mainnet RPC",
-                icon = R.drawable.ms_dns,
-                iconBg = npn.withdrawWellBg,
-                iconFg = npn.withdrawWellFg
-            ) {
-                OutlinedTextField(
-                    value = state.rpcInput,
-                    onValueChange = { state.rpcInput = it; state.verifyMainnetResult = DiagResult() },
-                    label = { Text("Provider HTTPS URL") },
-                    supportingText = { Text("Choose a mainnet endpoint that supports account reads, simulation and sending transactions. Standard WebSockets speed up confirmation.") },
-                    placeholder = { Text("https://mainnet.example.com") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
-                    visualTransformation = if (showRpcUrl) VisualTransformation.None else PasswordVisualTransformation(),
-                    keyboardOptions = KeyboardOptions(
-                        keyboardType = KeyboardType.Uri,
-                        autoCorrectEnabled = false
-                    ),
-                    trailingIcon = {
-                        IconButton(onClick = { showRpcUrl = !showRpcUrl }) {
-                            Icon(
-                                painter = painterResource(if (showRpcUrl) R.drawable.ms_visibility_off else R.drawable.ms_visibility),
-                                contentDescription = if (showRpcUrl) "Hide RPC URL" else "Show RPC URL"
-                            )
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                val changed = state.rpcInput.trim() != state.savedRpcUrl
-                val verifying = state.verifyMainnetResult.status == DiagStatus.Running
-                SettingsButton(
-                    label = when {
-                        verifying -> "Checking mainnet…"
-                        changed && state.isActive -> "Save RPC & restart"
-                        changed -> "Verify and save RPC"
-                        else -> "Verify RPC"
-                    },
-                    primary = changed,
-                    enabled = state.rpcInput.isNotBlank() && !verifying,
-                    onClick = callbacks::onVerifyMainnet
-                )
-
-                if (state.verifyMainnetResult.detail.isNotBlank()) {
-                    DiagResultBanner(result = state.verifyMainnetResult)
-                }
-            }
+            RpcSetup(state, callbacks)
         }
 
         item(key = "price-feed") {
-            ExpressiveSettingsGroup(title = "Price feed", icon = R.drawable.ms_bar_chart,
+            ExpressiveSettingsGroup(title = stringResource(R.string.ui_price_feed), icon = R.drawable.ms_bar_chart,
                 iconBg = npn.swapWellBg, iconFg = npn.swapWellFg) {
                 PriceFeedControls(state, callbacks, onOpenKey = { keySheet = it })
             }
         }
 
         item(key = "public-relay") {
-            ExpressiveSettingsGroup(title = "Public relay", icon = R.drawable.ms_dns,
+            ExpressiveSettingsGroup(title = stringResource(R.string.ui_public_relay), icon = R.drawable.ms_dns,
                 iconBg = npn.withdrawWellBg, iconFg = npn.withdrawWellFg) {
                 RelaySettings(state, callbacks)
             }
@@ -1472,22 +1423,22 @@ private fun SettingsTab(
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Custom Kora TOML active",
+                            text = stringResource(R.string.ui_custom_kora_toml_active),
                             style = MaterialTheme.typography.titleMedium
                         )
                         Text(
-                            text = "Controlled by custom TOML.",
+                            text = stringResource(R.string.ui_controlled_by_custom_toml),
                             style = MaterialTheme.typography.bodyMedium
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)) {
                             Button(
                                 onClick = callbacks::onOpenTomlEditor,
                                 shape = CircleShape
-                            ) { Text("Edit TOML") }
+                            ) { Text(stringResource(R.string.ui_edit_toml)) }
                             OutlinedButton(
                                 onClick = callbacks::onResetTomlToForm,
                                 shape = CircleShape
-                            ) { Text(if (state.isActive) "Use form & restart" else "Use form") }
+                            ) { Text(if (state.isActive) stringResource(R.string.ui_use_form_restart) else stringResource(R.string.ui_use_form)) }
                         }
                     }
                 }
@@ -1497,12 +1448,12 @@ private fun SettingsTab(
         // Card 1: Customer Pricing
         item(key = "pricing") {
             ExpressiveSettingsGroup(
-                title = "Customer pricing",
+                title = stringResource(R.string.ui_customer_pricing),
                 icon = R.drawable.ms_swap_horiz,
                 iconBg = npn.neiroIconBg,
                 iconFg = npn.neiroIconFg
             ) {
-                val modes = listOf("margin" to "Margin", "fixed" to "Fixed", "free" to "Free")
+                val modes = listOf("margin" to stringResource(R.string.ui_margin), "fixed" to stringResource(R.string.ui_fixed), "free" to stringResource(R.string.ui_free))
                 SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                     modes.forEachIndexed { index, (key, label) ->
                         SegmentedButton(
@@ -1527,10 +1478,10 @@ private fun SettingsTab(
                                     value = state.marginPercent,
                                     onValueChange = { state.marginPercent = it },
                                     enabled = formEnabled,
-                                    label = { Text("Markup (%)") },
+                                    label = { Text(stringResource(R.string.ui_markup)) },
                                     suffix = { Text("%") },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = MaterialTheme.shapes.medium,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                                     modifier = Modifier.fillMaxWidth()
@@ -1541,10 +1492,10 @@ private fun SettingsTab(
                                     value = state.fixedNeiro,
                                     onValueChange = { state.fixedNeiro = it },
                                     enabled = formEnabled,
-                                    label = { Text("Customer fee") },
+                                    label = { Text(stringResource(R.string.ui_customer_fee)) },
                                     suffix = { Text("NEIRO") },
                                     singleLine = true,
-                                    shape = RoundedCornerShape(16.dp),
+                                    shape = MaterialTheme.shapes.medium,
                                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                                     modifier = Modifier.fillMaxWidth()
@@ -1553,27 +1504,28 @@ private fun SettingsTab(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .clip(RoundedCornerShape(16.dp))
-                                        .clickable(enabled = formEnabled) { state.strictFee = !state.strictFee }
+                                        .toggleable(value = state.strictFee, enabled = formEnabled, role = Role.Switch) { state.strictFee = it }
+                                        .heightIn(min = 48.dp)
                                         .padding(vertical = 4.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Text(
-                                        text = "Require fee ≥ cost",
+                                        text = stringResource(R.string.ui_only_accept_payments_that_cover_costs),
                                         style = MaterialTheme.typography.bodyMedium,
                                         fontWeight = FontWeight.Medium,
                                         modifier = Modifier.weight(1f).padding(end = 12.dp)
                                     )
                                     Switch(
                                         checked = state.strictFee,
-                                        onCheckedChange = { state.strictFee = it },
+                                        onCheckedChange = null,
                                         enabled = formEnabled
                                     )
                                 }
                             }
                             else -> {
                                 Text(
-                                    text = "Free for users.",
+                                    text = stringResource(R.string.ui_you_cover_all_sol_fees_customers_pay),
                                     style = MaterialTheme.typography.bodyMedium,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -1583,8 +1535,7 @@ private fun SettingsTab(
                 }
                 if (formEnabled) {
                     SettingsButton(
-                        label = if (state.isActive) "Save pricing & restart" else "Save pricing",
-                        primary = true,
+                        label = if (state.isActive) stringResource(R.string.ui_save_pricing_restart) else stringResource(R.string.ui_save_pricing),
                         enabled = state.feeInputs() != state.savedFees,
                         onClick = callbacks::onSavePricing
                     )
@@ -1595,7 +1546,7 @@ private fun SettingsTab(
         // Card 2: Signing Limits
         item(key = "policy") {
             ExpressiveSettingsGroup(
-                title = "Limits",
+                title = stringResource(R.string.ui_limits),
                 icon = R.drawable.ms_bolt,
                 iconBg = npn.solIconBg,
                 iconFg = npn.solIconFg
@@ -1604,31 +1555,29 @@ private fun SettingsTab(
                     value = state.capSol,
                     onValueChange = { state.capSol = it },
                     enabled = formEnabled,
-                    label = { Text("Max fee (SOL)") },
+                    label = { Text(stringResource(R.string.ui_sol_limit_per_transaction)) },
                     suffix = { Text("SOL") },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 OutlinedTextField(
-                    value = if (formEnabled) state.rateLimit else "From custom TOML",
+                    value = if (formEnabled) state.rateLimit else stringResource(R.string.ui_from_custom_toml),
                     onValueChange = { if (formEnabled) state.rateLimit = it },
                     enabled = formEnabled,
-                    label = { Text("Rate limit") },
-                    suffix = { if (formEnabled) Text("/sec") },
+                    label = { Text(stringResource(R.string.ui_requests_per_second)) },
                     singleLine = true,
-                    shape = RoundedCornerShape(16.dp),
+                    shape = MaterialTheme.shapes.medium,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                     textStyle = MaterialTheme.typography.bodyLarge.tabular(),
                     modifier = Modifier.fillMaxWidth()
                 )
                 if (formEnabled) {
                     SettingsButton(
-                        label = if (state.isActive) "Save limits & restart" else "Save limits",
-                        primary = true,
+                        label = if (state.isActive) stringResource(R.string.ui_save_limits_restart) else stringResource(R.string.ui_save_limits),
                         enabled = state.limitInputs() != state.savedLimits,
                         onClick = callbacks::onSaveLimits
                     )
@@ -1638,30 +1587,30 @@ private fun SettingsTab(
 
         item(key = "diagnostics") {
             ExpressiveSettingsGroup(
-                title = "Diagnostics",
+                title = stringResource(R.string.ui_diagnostics),
                 icon = R.drawable.ms_bolt,
                 iconBg = npn.swapWellBg,
                 iconFg = npn.swapWellFg
             ) {
                 DiagnosticRow(
-                    title = "Check RPC",
-                    subtitle = if (state.operatorRunningForProbe) "Blockhash via Kora" else "Node offline",
+                    title = stringResource(R.string.ui_check_rpc),
+                    subtitle = if (state.operatorRunningForProbe) stringResource(R.string.ui_blockhash_via_kora) else stringResource(R.string.ui_node_offline),
                     result = state.diagRpc,
                     enabled = state.operatorRunningForProbe && state.diagRpc.status != DiagStatus.Running,
                     onClick = callbacks::onCheckRpc
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
-                    title = "Test fee quote",
-                    subtitle = if (state.operatorRunningForProbe) "Read-only estimate" else "Node offline",
+                    title = stringResource(R.string.ui_test_fee_quote),
+                    subtitle = if (state.operatorRunningForProbe) stringResource(R.string.ui_read_only_estimate) else stringResource(R.string.ui_node_offline),
                     result = state.diagQuote,
                     enabled = state.operatorRunningForProbe && state.diagQuote.status != DiagStatus.Running,
                     onClick = callbacks::onTestFeeQuote
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 DiagnosticRow(
-                    title = "Test signer",
-                    subtitle = "Mainnet + Ed25519",
+                    title = stringResource(R.string.ui_test_signer),
+                    subtitle = stringResource(R.string.ui_mainnet_ed25519),
                     result = state.diagDevice,
                     enabled = state.diagDevice.status != DiagStatus.Running,
                     onClick = callbacks::onTestDevice
@@ -1669,25 +1618,27 @@ private fun SettingsTab(
             }
         }
 
+        item(key = "language") { LanguagePreference() }
+
         item(key = "software-update") {
             val scope = rememberCoroutineScope()
-            ExpressiveSettingsGroup("Software updates", R.drawable.ms_arrow_downward,
+            ExpressiveSettingsGroup(stringResource(R.string.ui_software_updates), R.drawable.ms_arrow_downward,
                 MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.colorScheme.onSecondaryContainer) {
                 Text("NPN Kora ${BuildConfig.VERSION_NAME} · Kora ${BuildConfig.KORA_VERSION}")
                 when {
-                    !updates.official -> Text("Update through the person who signed this build.")
+                    !updates.official -> Text(stringResource(R.string.ui_update_through_the_person_who_signed_this))
                     else -> {
                         if (updates.error.isNotEmpty()) Text(updates.error)
                         if (updates.available) {
-                            Button(enabled = !updates.downloading, onClick = startUpdate) { Text("Update to ${updates.latest}") }
+                            Button(enabled = !updates.checking && !updates.downloading, onClick = startUpdate) { Text(stringResource(R.string.ui_update_to, updates.latest)) }
                         } else {
                             if (updates.latest.isNotEmpty() && updates.error.isEmpty() && !updates.checking) {
-                                Text(if (updates.latest == BuildConfig.VERSION_NAME) "You’re up to date."
-                                    else "Latest published version: ${updates.latest}. This device has ${BuildConfig.VERSION_NAME}.")
+                                Text(if (updates.latest == BuildConfig.VERSION_NAME) stringResource(R.string.ui_you_re_up_to_date)
+                                    else stringResource(R.string.ui_latest_published_version_this_device_has, updates.latest, BuildConfig.VERSION_NAME))
                             }
-                            TextButton(enabled = !updates.checking, onClick = { scope.launch { updates.check(true) } }) {
-                                Text(if (updates.checking) "Checking…" else "Check for updates")
-                            }
+                        }
+                        TextButton(enabled = !updates.checking && !updates.downloading, onClick = { scope.launch { updates.check(true) } }) {
+                            Text(if (updates.checking) stringResource(R.string.ui_checking) else stringResource(R.string.ui_check_for_updates))
                         }
                     }
                 }
@@ -1697,30 +1648,30 @@ private fun SettingsTab(
         // Card 5: Advanced
         item(key = "advanced") {
             ExpressiveSettingsGroup(
-                title = "Advanced",
+                title = stringResource(R.string.ui_advanced),
                 icon = R.drawable.ms_code,
                 iconBg = MaterialTheme.colorScheme.secondaryContainer,
                 iconFg = MaterialTheme.colorScheme.onSecondaryContainer
             ) {
                 SettingsActionRow(
-                    title = "Battery",
-                    subtitle = "Background execution",
+                    title = stringResource(R.string.ui_battery),
+                    subtitle = stringResource(R.string.ui_background_execution),
                     icon = R.drawable.ms_bolt,
                     onClick = callbacks::onOpenBatterySettings
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
-                    title = "Edit TOML",
-                    subtitle = if (formEnabled) "Raw config" else "Custom active",
+                    title = stringResource(R.string.ui_edit_toml),
+                    subtitle = if (formEnabled) stringResource(R.string.ui_raw_config) else stringResource(R.string.ui_custom_active),
                     icon = R.drawable.ms_code,
                     onClick = callbacks::onOpenTomlEditor
                 )
                 HorizontalDivider(color = MaterialTheme.colorScheme.surfaceContainerHigh)
                 SettingsActionRow(
-                    title = "NPN preset",
-                    subtitle = "0.25 SOL cap",
+                    title = stringResource(R.string.ui_npn_preset),
+                    subtitle = stringResource(R.string.ui_review_50_markup_and_0_25_sol),
                     icon = R.drawable.ms_receipt_long,
-                    onClick = { state.bunnyConfirmOpen = true }
+                    onClick = callbacks::onReviewPreset
                 )
             }
         }
@@ -1733,10 +1684,9 @@ private fun SettingsTab(
 }
 
 @Composable
-private fun SettingsButton(label: String, primary: Boolean, enabled: Boolean, onClick: () -> Unit) {
+private fun SettingsButton(label: String, enabled: Boolean, onClick: () -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-        if (primary) Button(onClick = onClick, enabled = enabled) { Text(label) }
-        else OutlinedButton(onClick = onClick, enabled = enabled) { Text(label) }
+        Button(onClick = onClick, enabled = enabled) { Text(label) }
     }
 }
 
@@ -1852,7 +1802,7 @@ private fun DiagnosticRow(
                     }
                     Icon(
                         painter = painterResource(R.drawable.ms_check),
-                        contentDescription = "Passed",
+                        contentDescription = stringResource(R.string.ui_passed),
                         tint = npn.successText,
                         modifier = Modifier.size(20.dp)
                     )
@@ -1876,7 +1826,7 @@ private fun DiagnosticRow(
                     }
                     Icon(
                         painter = painterResource(R.drawable.ms_close),
-                        contentDescription = "Failed",
+                        contentDescription = stringResource(R.string.ui_failed),
                         tint = MaterialTheme.colorScheme.error,
                         modifier = Modifier.size(20.dp)
                     )
@@ -1936,7 +1886,7 @@ private fun DiagResultBanner(result: DiagResult) {
 }
 
 @Composable
-private fun SettingsActionRow(
+internal fun SettingsActionRow(
     title: String,
     subtitle: String,
     icon: Int,
@@ -1997,11 +1947,11 @@ private fun TomlEditorDialog(
     var draft by remember(initialDraft) { mutableStateOf(initialDraft) }
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Kora configuration (TOML)") },
+        title = { Text(stringResource(R.string.ui_kora_configuration_toml)) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 Text(
-                    text = "Edit raw Kora TOML. Keep RPC credentials in Settings.",
+                    text = stringResource(R.string.ui_manage_rpc_keys_and_the_price_feed),
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -2009,21 +1959,22 @@ private fun TomlEditorDialog(
                     value = draft,
                     onValueChange = { draft = it },
                     textStyle = MaterialTheme.typography.bodySmall.mono(),
-                    minLines = 8,
+                    label = { Text("Kora TOML") },
+                    minLines = 5,
                     maxLines = 14,
-                    shape = RoundedCornerShape(14.dp),
+                    shape = MaterialTheme.shapes.medium,
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         },
         dismissButton = {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                TextButton(onClick = onResetToForm) { Text(if (running) "Use form & restart" else "Use form") }
-                TextButton(onClick = onDismiss) { Text("Cancel") }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End)) {
+                TextButton(onClick = onResetToForm) { Text(if (running) stringResource(R.string.ui_use_form_restart) else stringResource(R.string.ui_use_form)) }
+                TextButton(onClick = onDismiss) { Text(stringResource(R.string.ui_cancel)) }
             }
         },
         confirmButton = {
-            Button(onClick = { onApply(draft) }, enabled = draft.isNotBlank()) { Text(if (running) "Save & restart" else "Save TOML") }
+            TextButton(onClick = { onApply(draft) }, enabled = draft.isNotBlank()) { Text(if (running) stringResource(R.string.ui_save_restart) else stringResource(R.string.ui_save_toml)) }
         }
     )
 }

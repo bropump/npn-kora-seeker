@@ -70,7 +70,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         if (!connected.isEmpty()) getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
 
         uiState = new OwnerScreenState();
-        uiState.setTitle(depositOnly ? "Deposit address" : fund ? "Fund wallet" : "Withdraw");
+        uiState.setTitle(depositOnly ? getString(R.string.ui_deposit_address) : fund ? getString(R.string.ui_fund_wallet) : getString(R.string.ui_withdraw));
         uiState.setDepositOnly(depositOnly);
         uiState.setFund(fund);
         uiState.setToken(token);
@@ -134,7 +134,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             rpc = SettingsVault.load(getSharedPreferences("settings", MODE_PRIVATE)).getString("rpc");
         } catch (Exception e) {
             uiState.setReady(false);
-            uiState.setStatusText("Start the operator with the intended RPC first.");
+            uiState.setStatusText(getString(R.string.ui_start_the_operator_with_the_intended_rpc));
             return;
         }
 
@@ -179,7 +179,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_SECURE);
         busy = true;
         validateInput();
-        uiState.setStatusText(fund ? "Choose the wallet to fund from." : "Choose the receiving account in your wallet.");
+        uiState.setStatusText(fund ? getString(R.string.ui_choose_the_wallet_to_fund_from) : getString(R.string.ui_choose_the_receiving_account_in_your_wallet));
         WalletLink.connect(this, (key, msg) -> {
             if (isDestroyed()) return;
             busy = false;
@@ -191,7 +191,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             String address = MainActivity.base58(key);
             if (address.equals(payer)) {
                 validateInput();
-                uiState.setStatusText("Choose a wallet other than this operator.");
+                uiState.setStatusText(getString(R.string.ui_choose_a_wallet_other_than_this_operator));
                 return;
             }
             connected = address;
@@ -203,7 +203,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
     }
 
     private void setupDepositPage() {
-        uiState.setDepositBalanceText("Checking operator balance…");
+        uiState.setDepositBalanceText(getString(R.string.ui_checking_operator_balance));
         String prior = getSharedPreferences("settings", 0).getString(fundingPrefKey(), "");
         uiState.setShowCheckLatestDeposit(!prior.isEmpty() && getSharedPreferences(historyName(true, prior), 0).contains("pending"));
         io.execute(() -> {
@@ -224,7 +224,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void copyDeposit() {
         getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("NPN Kora deposit address", payer));
-        uiState.setStatusText("Operator address copied.");
+        uiState.setStatusText(getString(R.string.ui_operator_address_copied));
     }
 
     private final Handler updates = new Handler(Looper.getMainLooper());
@@ -254,7 +254,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                 runOnUiThread(() -> {
                     if (isDestroyed()) return;
                     uiState.setDepositBalanceLive(depositConnected);
-                    uiState.setDepositBalanceText("Operator balance · " + TransferQuote.units(sol, 9) + " SOL");
+                    uiState.setDepositBalanceText(getString(R.string.ui_operator_balance) + TransferQuote.units(sol, 9) + " SOL");
                     if (firstBalance >= 0 && sol > firstBalance && foreground) {
                         setResult(RESULT_OK);
                         finish();
@@ -265,7 +265,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                 runOnUiThread(() -> {
                     if (!isDestroyed()) {
                         uiState.setDepositBalanceLive(false);
-                        if (firstBalance < 0) uiState.setDepositBalanceText("Balance unavailable");
+                        if (firstBalance < 0) uiState.setDepositBalanceText(getString(R.string.ui_balance_unavailable));
                     }
                 });
             } finally {
@@ -295,7 +295,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         try {
             signature = new JSONObject(saved).optString("signature");
         } catch (Exception malformed) {
-            uiState.setStatusText("Transfer receipt is unreadable. Check your wallet before retrying.");
+            uiState.setStatusText(getString(R.string.ui_transfer_receipt_is_unreadable_check_your_wallet));
             return;
         }
         if (signature.isEmpty()) {
@@ -384,7 +384,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         }
         uiState.setMaxRawAmount(maxRaw);
         if (pending && uiState.getStatusText().isEmpty()) {
-            uiState.setStatusText("Waiting for your previous transfer.");
+            uiState.setStatusText(getString(R.string.ui_waiting_for_your_previous_transfer));
         }
     }
 
@@ -406,10 +406,10 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         validateInput();
 
         if (connected.isEmpty() && fund) {
-            uiState.setAvailableSummary("Your wallet will show the exact transfer for approval.");
+            uiState.setAvailableSummary(getString(R.string.ui_your_wallet_will_show_the_exact_transfer));
             return;
         }
-        uiState.setAvailableSummary("Checking balance…");
+        uiState.setAvailableSummary(getString(R.string.ui_checking_balance));
         io.execute(() -> {
             try {
                 if (connected.isEmpty()) {
@@ -424,7 +424,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                             uiState.setAvailableFeeSol(selected ? TransferQuote.units(sol, 9) + " SOL" : "");
                             uiState.setAvailableSummary("");
                             validateInput();
-                            if (sol == 0) uiState.setStatusText("Fund the operator with SOL before withdrawing.");
+                            if (sol == 0) uiState.setStatusText(getString(R.string.ui_fund_the_operator_with_sol_before_withdrawing));
                         }
                     });
                     return;
@@ -434,12 +434,12 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     if (isDestroyed() || generation != request) return;
                     showQuote(q);
                     validateInput();
-                    if (q.maximum() == 0) uiState.setStatusText(q.problem(1));
+                    if (q.maximum() == 0) uiState.setStatusText(q.problem(OwnerActivity.this, 1));
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
                     if (!isDestroyed() && generation == request) {
-                        uiState.setAvailableSummary("Balance unavailable. Confirm to retry.");
+                        uiState.setAvailableSummary(getString(R.string.ui_balance_unavailable_confirm_to_retry));
                     }
                 });
             }
@@ -458,7 +458,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
     private void review() {
         if (busy || history.contains("pending")) return;
         if (rawAmount() <= 0) {
-            uiState.setAmountError("Enter a positive " + unit() + " amount");
+            uiState.setAmountError(getString(R.string.ui_positive_amount, unit()));
             return;
         }
         ++generation;
@@ -472,7 +472,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         }
         busy = true;
         validateInput();
-        uiState.setStatusText("Checking operator funds…");
+        uiState.setStatusText(getString(R.string.ui_checking_operator_funds));
         io.execute(() -> {
             try {
                 long sol = operatorSol();
@@ -482,11 +482,11 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     busy = false;
                     validateInput();
                     if (token && rawAmount() > neiro) {
-                        uiState.setAmountError("Amount exceeds your available NEIRO.");
+                        uiState.setAmountError(getString(R.string.ui_amount_exceeds_your_available_neiro));
                         return;
                     }
                     if (sol == 0 || (!token && sol <= rawAmount())) {
-                        uiState.setStatusText("Insufficient operator SOL for this amount and the network fee.");
+                        uiState.setStatusText(getString(R.string.ui_insufficient_operator_sol_for_this_amount_and));
                         return;
                     }
                     chooseAccount(true);
@@ -496,7 +496,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     if (!isDestroyed()) {
                         busy = false;
                         validateInput();
-                        uiState.setStatusText("Unable to verify funds. Tap Confirm to retry.");
+                        uiState.setStatusText(getString(R.string.ui_unable_to_verify_funds_tap_confirm_to));
                     }
                 });
             }
@@ -508,7 +508,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         final boolean selected = token;
         busy = true;
         validateInput();
-        uiState.setStatusText("Checking amount and network fee…");
+        uiState.setStatusText(getString(R.string.ui_checking_amount_and_network_fee));
         io.execute(() -> {
             try {
                 TransferQuote q = TransferQuote.load(rpc, source(), dest(), raw, selected);
@@ -517,7 +517,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     busy = false;
                     showQuote(q);
                     validateInput();
-                    String problem = q.problem(raw);
+                    String problem = q.problem(OwnerActivity.this, raw);
                     if (!problem.isEmpty()) {
                         uiState.setStatusText(problem);
                         return;
@@ -530,13 +530,13 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     pendingConfirmQuote = q;
                     pendingConfirmRaw = raw;
                     uiState.setConfirmDialog(new OwnerConfirmDialogData(
-                        fund ? "Confirm token account rent" : "Confirm withdrawal",
+                        fund ? getString(R.string.ui_confirm_token_account_rent) : getString(R.string.ui_confirm_withdrawal),
                         TransferQuote.units(raw, selected ? 6 : 9) + " " + unit(),
-                        fund ? "To your operator wallet" : "To your receiving wallet",
+                        fund ? getString(R.string.ui_to_your_operator_wallet) : getString(R.string.ui_to_your_receiving_wallet),
                         dest(),
                         TransferQuote.units(q.fee, 9) + " SOL",
                         q.rent > 0 ? TransferQuote.units(q.rent, 9) + " SOL" : "",
-                        fund ? "Approve in wallet" : "Approve on phone"
+                        fund ? getString(R.string.ui_approve_in_wallet) : getString(R.string.ui_approve_on_phone)
                     ));
                 });
             } catch (Exception e) {
@@ -545,7 +545,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                         busy = false;
                         shown = null;
                         validateInput();
-                        uiState.setStatusText("Unable to verify the transfer. Tap Confirm to retry.");
+                        uiState.setStatusText(getString(R.string.ui_unable_to_verify_the_transfer_tap_confirm));
                     }
                 });
             }
@@ -554,24 +554,24 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void verifyBeforeSigning(long raw, TransferQuote approved) throws Exception {
         TransferQuote fresh = TransferQuote.load(rpc, source(), dest(), raw, approved.token);
-        String problem = fresh.problem(raw);
+        String problem = fresh.problem(OwnerActivity.this, raw);
         if (!problem.isEmpty()) throw new IllegalStateException(problem);
         if (fresh.fee > approved.fee || fresh.rent > approved.rent) {
-            throw new IllegalStateException("The fee or rent changed. Review again.");
+            throw new IllegalStateException(getString(R.string.ui_the_fee_or_rent_changed_review_again));
         }
     }
 
     private void requestWallet(TransferQuote q, long raw) {
         busy = true;
         validateInput();
-        uiState.setStatusText("Approve the " + unit() + " deposit in Seeker Wallet.");
+        uiState.setStatusText(getString(R.string.ui_approve_deposit, unit()));
         final JSONObject intent = new JSONObject();
         WalletLink.sendFunding(this, Listing.key(connected), q.wire, () -> {
             getSharedPreferences("settings", 0).edit().putString(fundingPrefKey(), connected).commit();
             intent.put("draft", Listing.b64(q.wire)).put("expiry", q.expiry).put("slot", q.slot);
             synchronized (OwnerActivity.class) {
                 if (history.contains("pending") || !history.edit().putString("pending", intent.toString()).commit()) {
-                    throw new Exception("Check your previous transfer");
+                    throw new Exception(getString(R.string.ui_check_your_previous_transfer));
                 }
             }
         }, (sig, message) -> {
@@ -595,7 +595,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             if (isDestroyed()) return;
             busy = false;
             validateInput();
-            uiState.setStatusText(history.contains("pending") ? "Waiting for mainnet confirmation…" : message);
+            uiState.setStatusText(history.contains("pending") ? getString(R.string.ui_waiting_for_mainnet_confirmation) : message);
             if (history.contains("pending")) watchTransfer();
         });
     }
@@ -613,7 +613,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                 before = row.getString("signature");
                 JSONObject opts = new JSONObject().put("encoding", "base64").put("commitment", "finalized").put("maxSupportedTransactionVersion", 0);
                 Object found = Chain.call(rpc, "getTransaction", new JSONArray().put(before).put(opts));
-                if (!(found instanceof JSONObject)) throw new java.io.IOException("Wallet history unavailable");
+                if (!(found instanceof JSONObject)) throw new java.io.IOException(getString(R.string.ui_wallet_history_unavailable));
                 byte[] actual = android.util.Base64.decode(((JSONObject) found).getJSONArray("transaction").getString(0), 0);
                 if (actual.length == reviewed.length && actual[0] == 1
                     && Arrays.equals(actual, 65, actual.length, reviewed, 65, reviewed.length)) {
@@ -622,7 +622,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             }
             if (rows.length() < 50) return "";
         }
-        throw new java.io.IOException("Unable to verify wallet history");
+        throw new java.io.IOException(getString(R.string.ui_unable_to_verify_wallet_history));
     }
 
     private void authorize(byte[] draft, long expiry, long raw, TransferQuote approved) {
@@ -632,7 +632,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         CancellationSignal cancel = new CancellationSignal();
         activeAuth = cancel;
         new BiometricPrompt.Builder(this)
-            .setTitle("Approve operator withdrawal")
+            .setTitle(getString(R.string.ui_approve_operator_withdrawal))
             .setAllowedAuthenticators(types)
             .build()
             .authenticate(cancel, getMainExecutor(), new BiometricPrompt.AuthenticationCallback() {
@@ -649,10 +649,10 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     if (isDestroyed() || isFinishing()) return;
                     busy = false;
                     execute(() -> {
-                        if (history.contains("pending")) throw new Exception("Check the previous withdrawal first.");
+                        if (history.contains("pending")) throw new Exception(getString(R.string.ui_check_the_previous_withdrawal_first));
                         verifyBeforeSigning(raw, approved);
                         OperatorKey key = new OperatorKey(OwnerActivity.this, genesis);
-                        if (!MainActivity.base58(key.address).equals(payer)) throw new Exception("Operator key changed");
+                        if (!MainActivity.base58(key.address).equals(payer)) throw new Exception(getString(R.string.ui_operator_key_changed));
                         byte[] sig = key.signTransaction(draft);
                         byte[] wire = draft.clone();
                         System.arraycopy(sig, 0, wire, 1, 64);
@@ -662,11 +662,11 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                             .put("expiry", expiry);
                         synchronized (OwnerActivity.class) {
                             if (history.contains("pending") || !history.edit().putString("pending", pending.toString()).commit()) {
-                                throw new Exception("Check your previous transfer first");
+                                throw new Exception(getString(R.string.ui_check_your_previous_transfer_first));
                             }
                         }
                         broadcast(pending);
-                        return "Submitted · waiting for Solana";
+                        return getString(R.string.ui_submitted_waiting_for_solana);
                     });
                 }
             });
@@ -681,8 +681,21 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             .put(p.getString("wire"))
             .put(new JSONObject().put("encoding", "base64").put("skipPreflight", false).put("preflightCommitment", "confirmed")));
         if (!sig.equals(p.getString("signature"))) {
-            throw new Exception("Submission uncertain. Check the saved signature.");
+            throw new Exception(getString(R.string.ui_submission_uncertain_check_the_saved_signature));
         }
+    }
+
+    // Keep saved states and confirmation checks independent of the UI language.
+    private String displayReceipt(String result) {
+        int split = result.indexOf(" · ");
+        if (split < 0) return result;
+        String suffix = result.substring(split);
+        return switch (result.substring(0, split)) {
+            case "Confirmed" -> getString(R.string.ui_confirmed) + suffix;
+            case "Failed on chain" -> getString(R.string.ui_chain_failed) + suffix;
+            case "Expired with no transaction found by this RPC" -> getString(R.string.ui_transfer_expired) + suffix;
+            default -> result;
+        };
     }
 
     private void reconcile(boolean retry) {
@@ -690,7 +703,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         cancelWatch();
         execute(() -> {
             String saved = history.getString("pending", null);
-            if (saved == null) return history.getString("last", "No withdrawal pending.");
+            if (saved == null) return history.getString("last", getString(R.string.ui_no_withdrawal_pending));
             checkCluster();
             JSONObject p = new JSONObject(saved);
             String sig = p.optString("signature");
@@ -699,9 +712,9 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                     new JSONArray().put(new JSONObject().put("commitment", "finalized")))).longValue();
                 sig = locateDeposit(p);
                 if (sig.isEmpty()) {
-                    if (height <= p.getLong("expiry")) return "Waiting for wallet confirmation…";
+                    if (height <= p.getLong("expiry")) return getString(R.string.ui_waiting_for_wallet_confirmation);
                     history.edit().remove("pending").commit();
-                    return "Deposit expired. No matching transfer was found.";
+                    return getString(R.string.ui_deposit_expired_no_matching_transfer_was_found);
                 }
                 p.put("signature", sig);
                 history.edit().putString("pending", p.toString()).commit();
@@ -712,24 +725,24 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
             String outcome;
             if (record != null) {
                 String state = record.optString("confirmationStatus");
-                if (!state.equals("finalized")) return "Awaiting confirmation · " + sig;
+                if (!state.equals("finalized")) return getString(R.string.ui_awaiting_confirmation_2) + sig;
                 outcome = record.isNull("err") ? "Confirmed" : "Failed on chain";
             } else {
                 long height = ((Number) Chain.call(rpc, "getBlockHeight",
                     new JSONArray().put(new JSONObject().put("commitment", "finalized")))).longValue();
                 if (height <= p.getLong("expiry")) {
                     if (retry && p.has("wire")) broadcast(p);
-                    return "Awaiting confirmation · " + sig;
+                    return getString(R.string.ui_awaiting_confirmation_2) + sig;
                 }
                 // Recheck history after observing finalized expiry.
                 if (((JSONObject) Chain.call(rpc, "getSignatureStatuses", args)).getJSONArray("value").optJSONObject(0) != null) {
-                    return "Check confirmation again · " + sig;
+                    return getString(R.string.ui_check_confirmation_again) + sig;
                 }
                 outcome = "Expired with no transaction found by this RPC";
             }
             String text = outcome + " · " + sig;
             if (!history.edit().remove("pending").putString("last", text).commit()) {
-                throw new Exception("Unable to save status");
+                throw new Exception(getString(R.string.ui_unable_to_save_status));
             }
             return text;
         });
@@ -739,14 +752,14 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
         if (busy) return;
         busy = true;
         validateInput();
-        uiState.setStatusText("Checking the operator account…");
+        uiState.setStatusText(getString(R.string.ui_checking_the_operator_account));
         io.execute(() -> {
             String value;
             try {
                 value = action.call();
             } catch (Exception e) {
-                value = "Transfer status · " + (e instanceof java.io.IOException
-                    ? "RPC unavailable; check the saved transfer status."
+                value = getString(R.string.ui_transfer_status) + (e instanceof java.io.IOException
+                    ? getString(R.string.ui_rpc_unavailable_check_the_saved_transfer_status)
                     : e.getMessage());
             }
             final String result = value;
@@ -754,7 +767,7 @@ public class OwnerActivity extends androidx.appcompat.app.AppCompatActivity {
                 if (isDestroyed()) return;
                 busy = false;
                 validateInput();
-                uiState.setStatusText(result);
+                uiState.setStatusText(displayReceipt(result));
                 if (history.contains("pending")) {
                     watchTransfer();
                     return;

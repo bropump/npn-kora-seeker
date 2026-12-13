@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">Actualiza sin desinstalar NPN para conservar tus billeteras. Guarda una copia de seguridad aparte.</string>
+    <string name="up_exported">Copia cifrada exportada en este dispositivo</string>
+    <string name="up_unknown">No se ha confirmado ninguna copia en este dispositivo</string>
+    <string name="up_bound">Clave vinculada al dispositivo · No se puede exportar</string>
+    <string name="up_remote">Firma remota · Mantén el acceso a tu proveedor</string>
+    <string name="up_unavailable">No se pudo consultar el estado de las copias</string>
+</resources>

@@ -270,7 +270,11 @@ final class Engine {
     }
 
     static void prewarmPrices() {
-        priceFeed.refreshPriceAsync(DEFAULT_PRICE_IDS);
+        PriceFeed current = priceFeed;
+        Chain.IO.execute(() -> {
+            try { current.priceResponse(DEFAULT_PRICE_IDS); }
+            catch (Exception unavailable) { /* Quotes retry on demand. */ }
+        });
     }
 
     static String priceResponse(String ids) throws Exception {

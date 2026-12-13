@@ -159,9 +159,9 @@ public class OperatorService extends Service {
             }
             updateRelay(false);
             long balance = ((org.json.JSONObject) Chain.call(sessionRpc, "getBalance", new org.json.JSONArray().put(key))).getLong("value");
-            long cost = entry.setupCost();
             long reserve = Chain.rentExemption(sessionRpc, 0);
-            writeMembership(balance < cost + reserve ? "Fund SOL · " + entry.fundingTerms() : entry.recordMatches ? "Set up NEIRO fee account" : "Ready to list · approve setup");
+            long needed = Listing.shortfall(balance, entry.setupCost(), reserve);
+            writeMembership(needed > 0 ? "Fund SOL · " + entry.fundingTerms(needed, reserve) : entry.recordMatches ? "Set up NEIRO fee account" : "Ready to list · approve setup");
             if (!watchingAccounts) scheduleBootstrapRetry();
         } catch (RelayVerifier.UpgradeRequired upgrade) {
             updateRelay(false);
@@ -259,7 +259,7 @@ public class OperatorService extends Service {
         if (managedRelay()) membership.execute(this::syncMembership);
         writeMembership("Checking mainnet listing…");
         state("Running");
-        getSystemService(NotificationManager.class).notify(23, notice("Mainnet operator started"));
+        getSystemService(NotificationManager.class).notify(23, notice(getString(R.string.ui_mainnet_operator_started)));
     }
     private synchronized void state(String value) {
         if (stopping && !"Stopped".equals(value)) return;
@@ -271,12 +271,12 @@ public class OperatorService extends Service {
     }
     private Notification notice(String text) {
         NotificationManager nm = getSystemService(NotificationManager.class);
-        nm.createNotificationChannel(new NotificationChannel("operator", "Kora operator", NotificationManager.IMPORTANCE_LOW));
+        nm.createNotificationChannel(new NotificationChannel("operator", getString(R.string.ui_kora_operator), NotificationManager.IMPORTANCE_LOW));
         PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class), PendingIntent.FLAG_IMMUTABLE);
         PendingIntent stop = PendingIntent.getService(this, 1, new Intent(this, OperatorService.class).setAction(STOP), PendingIntent.FLAG_IMMUTABLE);
         return new Notification.Builder(this, "operator").setSmallIcon(android.R.drawable.stat_notify_sync)
             .setContentTitle("NPN Kora").setContentText(text)
-            .setContentIntent(open).setOngoing(true).addAction(0, "Stop", stop).build();
+            .setContentIntent(open).setOngoing(true).addAction(0, getString(R.string.ui_stop), stop).build();
     }
     private synchronized void switchRelay(Intent request) {
         if (stopping || request != requestedRelay || operatorKey == null || node == null || tls == null) return;
@@ -336,7 +336,7 @@ public class OperatorService extends Service {
             if (active) { Engine.stop(); worker.interrupt(); }
             stopSelf(); return START_NOT_STICKY;
         }
-        startForeground(23, notice("Starting mainnet operator"));
+        startForeground(23, notice(getString(R.string.ui_starting_mainnet_operator)));
         if (active) return START_STICKY;
         if ((intent == null || !intent.hasExtra("rpc")) && (!sessionFile(this).exists() || ResumeOperator.userStopped(this))) {
             forget(this); state("Stopped"); stopSelf(); return START_NOT_STICKY;
@@ -388,7 +388,7 @@ public class OperatorService extends Service {
                 }
                 catch (IOException unavailable) {
                     state("Waiting for mainnet RPC · retrying");
-                    getSystemService(NotificationManager.class).notify(23, notice("Waiting for mainnet RPC"));
+                    getSystemService(NotificationManager.class).notify(23, notice(getString(R.string.ui_waiting_for_mainnet_rpc)));
                     Thread.sleep(delay); delay = Math.min(delay * 2, 60000);
                 }
             }

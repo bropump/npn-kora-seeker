@@ -1,5 +1,7 @@
 package com.neiropay.seeker
 
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -116,9 +118,9 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                         .weight(1f)
                         .fillMaxHeight(),
                     containerColor = npn.neiroTileContainer,
-                    label = "Payments",
+                    label = stringResource(R.string.ui_payments),
                     value = totalPayments.toString(),
-                    subLabel = if (payments24h > 0) "+$payments24h in 24h" else "Finalized",
+                    subLabel = if (payments24h > 0) stringResource(R.string.ui_in_24h, payments24h) else stringResource(R.string.ui_0_in_24h),
                     icon = {
                         Box(
                             modifier = Modifier
@@ -142,9 +144,9 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                         .weight(1f)
                         .fillMaxHeight(),
                     containerColor = npn.solTileContainer,
-                    label = "Quotes",
+                    label = stringResource(R.string.ui_quotes),
                     value = totalQuotes.toString(),
-                    subLabel = if (quotes24h > 0) "+$quotes24h in 24h" else "Transaction quotes",
+                    subLabel = if (quotes24h > 0) stringResource(R.string.ui_in_24h, quotes24h) else stringResource(R.string.ui_0_in_24h),
                     icon = {
                         Box(
                             modifier = Modifier
@@ -166,7 +168,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
         }
 
         // 2. 24-Hour Activity Chart Card
-        item(key = "chart") {
+        if (payments24h > 0 || quotes24h > 0) item(key = "chart") {
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -177,13 +179,12 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Row(
+                    androidx.compose.foundation.layout.FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "Last 24 hours",
+                            text = stringResource(R.string.ui_last_24_hours),
                             style = MaterialTheme.typography.titleMedium,
                             modifier = Modifier.semantics { heading() }
                         )
@@ -197,7 +198,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                                 contentColor = MaterialTheme.colorScheme.primary
                             ) {
                                 Text(
-                                    text = "Quotes",
+                                    text = stringResource(R.string.ui_quotes),
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
@@ -208,7 +209,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                                 contentColor = npn.neiroIconFg
                             ) {
                                 Text(
-                                    text = "Payments",
+                                    text = stringResource(R.string.ui_payments),
                                     style = MaterialTheme.typography.labelSmall,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
@@ -230,7 +231,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text(
-                            text = "24h ago",
+                            text = stringResource(R.string.ui_24h_ago),
                             style = MaterialTheme.typography.labelSmall.tabular(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -240,7 +241,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Text(
-                            text = "Now",
+                            text = stringResource(R.string.ui_now),
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -251,7 +252,7 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
 
         // 3. Filter Segmented Row
         item(key = "filters") {
-            val filters = listOf("Recent", "Payments", "Quotes")
+            val filters = listOf(stringResource(R.string.ui_recent), stringResource(R.string.ui_payments), stringResource(R.string.ui_quotes))
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 filters.forEachIndexed { index, label ->
                     SegmentedButton(
@@ -280,9 +281,9 @@ internal fun ActivityTab(state: MainScreenState, callbacks: MainScreenCallbacks)
                     ) {
                         Text(
                             text = when (filterIndex) {
-                                1 -> "No payments yet"
-                                2 -> "No quotes yet"
-                                else -> "No quotes or payments yet"
+                                1 -> stringResource(R.string.ui_no_payments_yet)
+                                2 -> stringResource(R.string.ui_no_quotes_yet)
+                                else -> stringResource(R.string.ui_no_quotes_or_payments_yet)
                             },
                             style = MaterialTheme.typography.bodyLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -333,11 +334,9 @@ private fun ActivityKpiTile(
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Text(
-                    text = label,
+                    text = label, modifier = Modifier.weight(1f),
                     style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 if (icon != null) icon()
             }
@@ -358,9 +357,7 @@ private fun ActivityKpiTile(
                 Text(
                     text = subLabel,
                     style = MaterialTheme.typography.bodySmall.tabular(),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
         }
@@ -523,8 +520,8 @@ private fun ActivityRowCard(
                 verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
                 val title = when (entry.kind) {
-                    ActivityKind.Payment -> row.purpose.ifBlank { "Payment · details unavailable" }
-                    ActivityKind.Quote -> row.purpose.ifBlank { "Transaction quote" }
+                    ActivityKind.Payment -> row.purpose.ifBlank { stringResource(R.string.ui_payment_details_unavailable) }
+                    ActivityKind.Quote -> row.purpose.ifBlank { stringResource(R.string.ui_transaction_quote) }
                 }
 
                 Text(
@@ -539,7 +536,7 @@ private fun ActivityRowCard(
                 val timeStr = relativeTime(row.timestampMs)
                 val subtitle = when (entry.kind) {
                     ActivityKind.Payment -> buildString {
-                        if (row.status == "finalized") append("Earned ${row.feeNeiro} NEIRO")
+                        if (row.status == "finalized") append(stringResource(R.string.ui_earned_neiro, row.feeNeiro))
                         else if (hasSig) append(shortSig(row.signature))
                         if (timeStr.isNotEmpty()) {
                             if (isNotEmpty()) append(" · ")
@@ -547,9 +544,9 @@ private fun ActivityRowCard(
                         }
                     }
                     ActivityKind.Quote -> buildString {
-                        if (row.feeNeiro.isNotBlank()) append("Quoted fee ${row.feeNeiro} NEIRO")
-                        else if (row.ok) append("Quoted fee ${TransferQuote.units(row.feeLamports, 9)} SOL")
-                        else if (!row.ok && row.errorCode != 0) append("Err ${row.errorCode}")
+                        if (row.feeNeiro.isNotBlank()) append(stringResource(R.string.ui_quoted_fee_neiro, row.feeNeiro))
+                        else if (row.ok) append(stringResource(R.string.ui_quoted_fee_sol, TransferQuote.units(row.feeLamports, 9)))
+                        else if (!row.ok && row.errorCode != 0) append(stringResource(R.string.ui_err, row.errorCode))
                         if (timeStr.isNotEmpty()) {
                             if (isNotEmpty()) append(" · ")
                             append(timeStr)
@@ -609,7 +606,7 @@ private fun ActivityRowCard(
                     ) {
                         Icon(
                             painter = painterResource(if (copied) R.drawable.ms_check else R.drawable.ms_content_copy),
-                            contentDescription = "Copy signature",
+                            contentDescription = stringResource(R.string.ui_copy_signature),
                             tint = if (copied) npn.successText else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp)
                         )
@@ -624,10 +621,10 @@ private fun ActivityRowCard(
 private fun PaymentStatusPill(status: String) {
     val npn = LocalNpnColors.current
     val (label, bg, fg) = when (status.lowercase()) {
-        "finalized" -> Triple("Finalized", npn.successContainer, npn.onSuccessContainer)
-        "pending" -> Triple("Pending", npn.warningContainer, npn.onWarningContainer)
-        "failed" -> Triple("Failed", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
-        "expired" -> Triple("Expired", MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+        "finalized" -> Triple(stringResource(R.string.ui_finalized), npn.successContainer, npn.onSuccessContainer)
+        "pending" -> Triple(stringResource(R.string.ui_pending), npn.warningContainer, npn.onWarningContainer)
+        "failed" -> Triple(stringResource(R.string.ui_failed), MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
+        "expired" -> Triple(stringResource(R.string.ui_expired), MaterialTheme.colorScheme.errorContainer, MaterialTheme.colorScheme.onErrorContainer)
         else -> Triple(status.replaceFirstChar { it.uppercase() }, MaterialTheme.colorScheme.surfaceContainerHigh, MaterialTheme.colorScheme.onSurfaceVariant)
     }
     Surface(shape = CircleShape, color = bg, contentColor = fg) {
@@ -642,13 +639,14 @@ private fun PaymentStatusPill(status: String) {
 private fun shortSig(sig: String): String =
     if (sig.length <= 14) sig else "${sig.take(6)}…${sig.takeLast(6)}"
 
+@Composable
 internal fun relativeTime(tsMs: Long): String {
     if (tsMs <= 0L) return ""
     val diffSec = ((System.currentTimeMillis() - tsMs) / 1000L).coerceAtLeast(0L)
     return when {
-        diffSec < 60L -> "${diffSec}s ago"
-        diffSec < 3600L -> "${diffSec / 60L}m ago"
-        diffSec < 86400L -> "${diffSec / 3600L}h ago"
-        else -> "${diffSec / 86400L}d ago"
+        diffSec < 60L -> stringResource(R.string.ui_s_ago, diffSec)
+        diffSec < 3600L -> stringResource(R.string.ui_m_ago, diffSec / 60L)
+        diffSec < 86400L -> stringResource(R.string.ui_h_ago, diffSec / 3600L)
+        else -> stringResource(R.string.ui_d_ago, diffSec / 86400L)
     }
 }

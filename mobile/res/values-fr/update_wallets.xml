@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">Installez la mise à jour sans désinstaller NPN pour conserver vos portefeuilles. Gardez une sauvegarde séparée.</string>
+    <string name="up_exported">Sauvegarde chiffrée exportée sur cet appareil</string>
+    <string name="up_unknown">Aucune sauvegarde confirmée sur cet appareil</string>
+    <string name="up_bound">Clé liée à cet appareil · Export impossible</string>
+    <string name="up_remote">Signature à distance · Conservez l’accès à votre fournisseur</string>
+    <string name="up_unavailable">État des sauvegardes indisponible</string>
+</resources>

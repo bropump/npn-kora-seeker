@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">ウォレットを保持するには、NPN をアンインストールせずに更新してください。バックアップは別に保管してください。</string>
+    <string name="up_exported">この端末で暗号化バックアップをエクスポート済み</string>
+    <string name="up_unknown">この端末ではバックアップを確認できません</string>
+    <string name="up_bound">端末に紐づく鍵 · エクスポート不可</string>
+    <string name="up_remote">リモート署名 · プロバイダへのアクセスを維持してください</string>
+    <string name="up_unavailable">バックアップ状況を取得できません</string>
+</resources>

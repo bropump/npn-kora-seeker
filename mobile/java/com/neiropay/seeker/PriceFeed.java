@@ -1,11 +1,10 @@
 package com.neiropay.seeker;
 
-import android.os.SystemClock;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.*;
+import java.util.regex.Pattern;
 import javax.net.ssl.HttpsURLConnection;
 import org.json.JSONObject;
 
@@ -38,103 +37,29 @@ final class PriceFeed {
         if (!Double.isFinite(usd) || usd <= 0) throw new IOException("Jupiter did not return a SOL price.");
     }
 
-    private static final long PRICE_HOT_MS = 5_000L;
-    private static final long PRICE_SWR_MS = 10_000L;
-    private static final long PRICE_STALE_FALLBACK_MS = 25_000L;
-    private static final int PRICE_CACHE_LIMIT = 64;
-    private static final class CachedPrice {
-        final String body;
-        final long fetchedAt;
-        CachedPrice(String body, long fetchedAt) {
-            this.body = body;
-            this.fetchedAt = fetchedAt;
-        }
-    }
-
-    private final ConcurrentHashMap<String, CachedPrice> priceCache = new ConcurrentHashMap<>();
-    private final ConcurrentHashMap<String, CompletableFuture<String>> priceInFlight = new ConcurrentHashMap<>();
+    private static final Pattern IDS = Pattern.compile("[1-9A-HJ-NP-Za-km-z]{32,44}(,[1-9A-HJ-NP-Za-km-z]{32,44})*");
+    private final PriceWindow prices = new PriceWindow(android.os.SystemClock::elapsedRealtime);
 
     String priceResponse(String ids) throws Exception {
-        if (ids == null || ids.length() > 6000 || !ids.matches("[1-9A-HJ-NP-Za-km-z]{32,44}(,[1-9A-HJ-NP-Za-km-z]{32,44})*"))
+        if (ids == null || ids.length() > 6000 || !IDS.matcher(ids).matches())
             throw new IOException("Invalid price request");
-        long now = SystemClock.elapsedRealtime();
-        CachedPrice cached = priceCache.get(ids);
-        if (cached != null) {
-            long age = now - cached.fetchedAt;
-            if (age < PRICE_HOT_MS) {
-                return cached.body;
-            }
-            if (age < PRICE_SWR_MS) {
-                refreshPriceAsync(ids);
-                return cached.body;
-            }
-        }
-        try {
-            return fetchPriceCoalesced(ids);
-        } catch (Exception e) {
-            if (cached != null && SystemClock.elapsedRealtime() - cached.fetchedAt < PRICE_STALE_FALLBACK_MS) {
-                return cached.body;
-            }
-            throw e;
-        }
-    }
-
-    void refreshPriceAsync(String ids) {
-        CompletableFuture<String> created = new CompletableFuture<>();
-        if (priceInFlight.putIfAbsent(ids, created) != null) return;
-        Chain.IO.execute(() -> {
-            try {
-                String body = fetchPrice(ids);
-                if (priceCache.size() >= PRICE_CACHE_LIMIT) priceCache.clear();
-                priceCache.put(ids, new CachedPrice(body, SystemClock.elapsedRealtime()));
-                created.complete(body);
-            } catch (Throwable t) {
-                created.completeExceptionally(t);
-            } finally {
-                priceInFlight.remove(ids, created);
-            }
-        });
-    }
-
-    private String fetchPriceCoalesced(String ids) throws Exception {
-        CompletableFuture<String> created = new CompletableFuture<>();
-        CompletableFuture<String> existing = priceInFlight.putIfAbsent(ids, created);
-        if (existing != null) {
-            try {
-                return existing.get(15, TimeUnit.SECONDS);
-            } catch (ExecutionException e) {
-                Throwable cause = e.getCause();
-                if (cause instanceof Exception) throw (Exception) cause;
-                throw new IOException("Price request failed", cause);
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                throw new IOException("Price request interrupted", e);
-            }
-        }
-        try {
-            CachedPrice recheck = priceCache.get(ids);
-            if (recheck != null && SystemClock.elapsedRealtime() - recheck.fetchedAt < PRICE_HOT_MS) {
-                created.complete(recheck.body);
-                return recheck.body;
-            }
+        // Arbitrary lists must never evict or reuse the operator's SOL/NEIRO price.
+        if (!Engine.DEFAULT_PRICE_IDS.equals(ids)) return fetchPrice(ids);
+        return prices.read(() -> {
             String body = fetchPrice(ids);
-            if (priceCache.size() >= PRICE_CACHE_LIMIT) priceCache.clear();
-            priceCache.put(ids, new CachedPrice(body, SystemClock.elapsedRealtime()));
-            created.complete(body);
+            JSONObject response = new JSONObject(body);
+            for (String mint : ids.split(",")) {
+                JSONObject token = response.optJSONObject(mint);
+                double usd = token == null ? 0 : token.optDouble("usdPrice", 0);
+                if (!Double.isFinite(usd) || usd <= 0) throw new IOException("Price feed returned an invalid price.");
+            }
             return body;
-        } catch (Throwable t) {
-            created.completeExceptionally(t);
-            if (t instanceof Exception) throw (Exception) t;
-            if (t instanceof Error) throw (Error) t;
-            throw new IOException("Price request failed", t);
-        } finally {
-            priceInFlight.remove(ids, created);
-        }
+        });
     }
 
     HttpsURLConnection request(String ids) throws IOException {
         HttpsURLConnection c = (HttpsURLConnection) new URL(endpoint() + "?ids=" + ids).openConnection();
-        c.setInstanceFollowRedirects(false); c.setConnectTimeout(5000); c.setReadTimeout(10000);
+        c.setUseCaches(false); c.setInstanceFollowRedirects(false); c.setConnectTimeout(5000); c.setReadTimeout(10000);
         c.setRequestProperty("Accept", "application/json");
         if (isJupiter()) c.setRequestProperty("x-api-key", apiKey);
         return c;

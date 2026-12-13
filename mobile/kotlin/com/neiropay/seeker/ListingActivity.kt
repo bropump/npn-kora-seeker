@@ -38,7 +38,7 @@ internal data class Review(
     val canResend: Boolean = false
 )
 
-internal fun listingReceiptUpdates(initial: Review, waitForChange: (() -> Review)? = null, readReceipt: () -> Review) = flow {
+internal fun listingReceiptUpdates(initial: Review, retryMessage: String = "Couldn’t check mainnet. Retrying automatically.", waitForChange: (() -> Review)? = null, readReceipt: () -> Review) = flow {
     var current = initial
     var interval = 2_000L
     var first = true
@@ -49,7 +49,7 @@ internal fun listingReceiptUpdates(initial: Review, waitForChange: (() -> Review
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            current = current.copy(message = "Couldn’t check mainnet. Retrying automatically.", canResend = false)
+            current = current.copy(message = retryMessage, canResend = false)
             interval = (interval * 2).coerceAtMost(30_000L)
         }
         emit(current)
@@ -77,7 +77,7 @@ class ListingActivity : ComponentActivity() {
                 val operator = listing ?: return@LaunchedEffect
                 if (screen.stage == Stage.Pending) {
                     repeatOnLifecycle(Lifecycle.State.STARTED) {
-                        listingReceiptUpdates(screen, waitForChange = {
+                        listingReceiptUpdates(screen, retryMessage = getString(R.string.ui_couldn_t_check_mainnet_retrying_automatically), waitForChange = {
                             receipt(operator, operator.awaitReceipt())
                         }) {
                             synchronized(Listing.LOCK) { receipt(operator, operator.recover(false)) }
@@ -103,7 +103,7 @@ class ListingActivity : ComponentActivity() {
                 screen = receipt(operator, last)
             else load()
         } catch (_: Exception) {
-            screen = Review(Stage.Done, message = "Start your operator to check its listing.")
+            screen = Review(Stage.Done, message = getString(R.string.ui_start_your_operator_to_check_its_listing))
         }
     }
 
@@ -119,32 +119,32 @@ class ListingActivity : ComponentActivity() {
                 }
                 if (leaving) {
                     refund = operator.closePreview()
-                    if (refund == 0L) quote = Review(Stage.Done, message = "This operator has no listing to remove.")
+                    if (refund == 0L) quote = Review(Stage.Done, message = getString(R.string.ui_this_operator_has_no_listing_to_remove))
                     else quote = Review(Stage.Ready, rent = sol(refund), fee = sol(10000), total = sol(refund))
                 } else {
                     operator.prepare()
                     if (operator.unchanged) {
-                        show(Review(Stage.Done, message = "Your operator is already listed on mainnet."))
+                        show(Review(Stage.Done, message = getString(R.string.ui_your_operator_is_already_listed_on_mainnet)))
                         return@execute
                     }
                     val policy = JSONObject(operator.terms).getJSONObject("price")
                     val price = when (policy.getString("type")) {
                         "margin" -> policy.getString("margin").toBigDecimal().movePointRight(2).stripTrailingZeros().toPlainString() + "% markup"
                         "fixed" -> TransferQuote.units(policy.getLong("amount"), 6) + " NEIRO fixed"
-                        "free" -> "Free"
-                        else -> error("Unknown pricing model")
+                        "free" -> getString(R.string.ui_free)
+                        else -> error(getString(R.string.ui_unknown_pricing_model))
                     }
                     terms = operator.reviewId()
                     maxDebit = operator.setupCost()
                     quote = Review(Stage.Ready, sol(operator.rent), sol(operator.fee), sol(maxDebit),
                         price, sol(operator.sponsoredLimit), update = operator.rent == 0L, ataRent = sol(operator.ataRent()), repair = operator.recordMatches)
-                    if (!operator.hasSetupFunds()) quote = quote.copy(stage = Stage.Fund, message = "Add SOL for setup and your operating balance.")
+                    if (!operator.hasSetupFunds()) quote = quote.copy(stage = Stage.Fund, message = getString(R.string.ui_add_sol_for_setup_and_your_operating))
                 }
                 show(quote)
             } catch (e: Exception) {
                 val pending = operator.journal.contains("pending")
                 show(if (pending) savedReceipt(operator)
-                    else quote.copy(stage = Stage.Retry, message = (e as? IllegalStateException)?.message ?: "Couldn’t check mainnet. Try again."))
+                    else quote.copy(stage = Stage.Retry, message = (e as? IllegalStateException)?.message ?: getString(R.string.ui_couldn_t_check_mainnet_try_again)))
             }
         }
     }
@@ -173,7 +173,7 @@ class ListingActivity : ComponentActivity() {
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         val signal = CancellationSignal()
         auth = signal
-        BiometricPrompt.Builder(this).setTitle(if (leaving) "Close listing and return rent" else "Approve NPN Kora setup")
+        BiometricPrompt.Builder(this).setTitle(if (leaving) getString(R.string.ui_close_listing_and_return_rent) else getString(R.string.ui_approve_npn_kora_setup))
             .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL).build()
             .authenticate(signal, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
@@ -195,20 +195,20 @@ class ListingActivity : ComponentActivity() {
         val sig = if (pending) JSONObject(operator.journal.getString("pending", "{}")!!).optString("signature")
             else result.substringAfter(" · ", "")
         val title = when {
-            pending && result.startsWith("Confirmed") -> "Confirmed"
-            pending && result.startsWith("Submitted") -> "Submitted"
-            pending -> "Awaiting confirmation"
-            result.startsWith("NEIRO fee account created") -> "NEIRO account ready"
-            result.startsWith("Removed from") -> "Listing removed"
-            result.startsWith("Listing transaction finalized") -> "Listing finalized"
+            pending && result.startsWith("Confirmed") -> getString(R.string.ui_confirmed)
+            pending && result.startsWith("Submitted") -> getString(R.string.ui_submitted)
+            pending -> getString(R.string.ui_awaiting_confirmation)
+            result.startsWith("NEIRO fee account created") -> getString(R.string.ui_neiro_account_ready)
+            result.startsWith("Removed from") -> getString(R.string.ui_listing_removed)
+            result.startsWith("Listing transaction finalized") -> getString(R.string.ui_listing_finalized)
             else -> result.substringBefore(" · ")
         }
         val message = when {
-            pending && result.startsWith("Confirmed") -> "Solana confirmed your transaction. Waiting for finality."
-            pending -> "Checking Solana mainnet automatically. You can return to your operator."
-            result.startsWith("Listing transaction finalized") -> "Your listing transaction is final on Solana mainnet."
-            result.startsWith("NEIRO fee account created") -> "Your operator can now receive NEIRO fees."
-            result.startsWith("Removed from") -> "Solana finalized the closure of your listing."
+            pending && result.startsWith("Confirmed") -> getString(R.string.ui_solana_confirmed_your_transaction_waiting_for_finality)
+            pending -> getString(R.string.ui_checking_solana_mainnet_automatically_you_can_return)
+            result.startsWith("Listing transaction finalized") -> getString(R.string.ui_your_listing_transaction_is_final_on_solana)
+            result.startsWith("NEIRO fee account created") -> getString(R.string.ui_your_operator_can_now_receive_neiro_fees)
+            result.startsWith("Removed from") -> getString(R.string.ui_solana_finalized_the_closure_of_your_listing)
             else -> result.substringBefore(" · ")
         }
         return Review(if (pending) Stage.Pending else if (complete) Stage.Done else Stage.Retry,
@@ -216,12 +216,12 @@ class ListingActivity : ComponentActivity() {
             canResend = pending && result.startsWith("Awaiting submission or confirmation"))
     }
     private fun savedReceipt(operator: Listing): Review = synchronized(Listing.LOCK) {
-        receipt(operator, if (operator.journal.contains("pending")) "Checking submission"
+        receipt(operator, if (operator.journal.contains("pending")) getString(R.string.ui_checking_submission)
             else operator.journal.getString("last", "").orEmpty())
     }
     private fun submit(retry: Boolean, approved: Boolean = false) {
         val operator = listing ?: return
-        screen = screen.copy(stage = Stage.Submitting, message = "Waiting for mainnet confirmation…")
+        screen = screen.copy(stage = Stage.Submitting, message = getString(R.string.ui_waiting_for_mainnet_confirmation))
         worker.execute {
             try {
                 val next = synchronized(Listing.LOCK) {
@@ -232,7 +232,7 @@ class ListingActivity : ComponentActivity() {
             } catch (e: Exception) {
                 val pending = operator.journal.contains("pending")
                 show(if (pending) savedReceipt(operator)
-                    else Review(Stage.Retry, message = (e as? IllegalStateException)?.message ?: "Couldn’t complete setup. Review the current costs again."))
+                    else Review(Stage.Retry, message = (e as? IllegalStateException)?.message ?: getString(R.string.ui_couldn_t_complete_setup_review_the_current)))
             }
         }
     }

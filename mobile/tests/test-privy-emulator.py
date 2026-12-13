@@ -36,7 +36,7 @@ with tempfile.TemporaryDirectory(prefix="npn-privy-test-") as temp:
     run(repo / "scripts/build-apk.sh", "--prepare-kora")
     for item in ["kora", "scripts", "jars", "android-kora.patch"]:
         (root / item).symlink_to(repo / item)
-    for item in ["java", "kotlin", "assets", "build.gradle", "settings.gradle",
+    for item in ["java", "kotlin", "assets", "redis", "build.gradle", "settings.gradle",
                  "gradle.properties", "AndroidManifest.xml", "build-native.sh"]:
         (mobile / item).symlink_to(repo / "mobile" / item)
     shutil.copytree(repo / "mobile/res", mobile / "res")

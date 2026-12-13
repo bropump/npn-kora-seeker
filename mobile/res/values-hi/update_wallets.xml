@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">वॉलेट सुरक्षित रखने के लिए NPN को अनइंस्टॉल किए बिना अपडेट करें। बैकअप अलग से रखें।</string>
+    <string name="up_exported">इस डिवाइस से एन्क्रिप्ट किया हुआ बैकअप एक्सपोर्ट किया गया</string>
+    <string name="up_unknown">इस डिवाइस पर बैकअप की पुष्टि नहीं हुई है</string>
+    <string name="up_bound">डिवाइस से जुड़ी कुंजी · एक्सपोर्ट नहीं की जा सकती</string>
+    <string name="up_remote">रिमोट साइनिंग · अपने सेवा प्रदाता के खाते का ऐक्सेस बनाए रखें</string>
+    <string name="up_unavailable">बैकअप की स्थिति उपलब्ध नहीं है</string>
+</resources>

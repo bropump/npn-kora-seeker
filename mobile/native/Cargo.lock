@@ -3783,7 +3783,6 @@ dependencies = [
  "solana-keychain",
  "solana-keypair",
  "solana-rpc-client",
- "solana-rpc-client-api",
  "solana-sdk",
  "solana-system-interface 2.0.0",
  "spl-associated-token-account-interface",

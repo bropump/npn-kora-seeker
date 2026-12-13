@@ -1,5 +1,7 @@
 package com.neiropay.seeker
 
+import androidx.compose.ui.res.stringResource
+
 import android.content.ClipData
 import android.content.ClipboardManager
 import androidx.compose.foundation.Image
@@ -82,20 +84,20 @@ internal fun ListingScreen(
     val checking = state.stage == Stage.Checking
     val working = state.stage in listOf(Stage.Checking, Stage.Submitting, Stage.Authorizing)
     val title = when {
-        leaving -> "Leave the network"
-        state.repair -> "Set up NEIRO fees"
-        state.update -> "Update your listing"
-        else -> "Join the network"
+        leaving -> stringResource(R.string.ui_leave_the_network)
+        state.repair -> stringResource(R.string.ui_set_up_neiro_fees)
+        state.update -> stringResource(R.string.ui_update_your_listing)
+        else -> stringResource(R.string.ui_join_the_network)
     }
     val button = when (state.stage) {
-        Stage.Checking -> "Checking mainnet…"
-        Stage.Authorizing -> "Awaiting approval…"
-        Stage.Submitting -> "Confirming…"
-        Stage.Fund -> "Fund SOL"
-        Stage.Retry -> "Check again"
-        Stage.Done -> "Back to operator"
-        Stage.Pending -> "Back to operator"
-        Stage.Ready -> if (leaving) "Leave network" else if (state.repair) "Create NEIRO account" else if (state.update) "Update listing" else "Join network"
+        Stage.Checking -> stringResource(R.string.ui_checking_mainnet)
+        Stage.Authorizing -> stringResource(R.string.ui_awaiting_approval)
+        Stage.Submitting -> stringResource(R.string.ui_confirming)
+        Stage.Fund -> stringResource(R.string.ui_fund_sol)
+        Stage.Retry -> stringResource(R.string.ui_check_again)
+        Stage.Done -> stringResource(R.string.ui_back_to_operator)
+        Stage.Pending -> stringResource(R.string.ui_back_to_operator)
+        Stage.Ready -> if (leaving) stringResource(R.string.ui_leave_network) else if (state.repair) stringResource(R.string.ui_create_neiro_account) else if (state.update) stringResource(R.string.ui_update_listing) else stringResource(R.string.ui_join_network)
     }
 
     Scaffold(
@@ -108,7 +110,7 @@ internal fun ListingScreen(
                 title = { Text("NPN Kora", style = MaterialTheme.typography.titleMedium) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(painterResource(R.drawable.ms_arrow_back), "Back")
+                        Icon(painterResource(R.drawable.ms_arrow_back), stringResource(R.string.ui_back))
                     }
                 }
             )
@@ -139,7 +141,7 @@ internal fun ListingScreen(
                             shape = CircleShape,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("Resend original transaction")
+                            Text(stringResource(R.string.ui_resend_original_transaction))
                         }
                     }
                     Button(
@@ -167,7 +169,7 @@ internal fun ListingScreen(
                             Spacer(Modifier.width(10.dp))
                         }
                         Text(
-                            text = if (isReceipt && state.stage == Stage.Submitting) "Back to operator" else button,
+                            text = if (isReceipt && state.stage == Stage.Submitting) stringResource(R.string.ui_back_to_operator) else button,
                             style = MaterialTheme.typography.titleMedium
                         )
                     }
@@ -185,7 +187,7 @@ internal fun ListingScreen(
         ) {
             if (isReceipt) {
                 Text(
-                    text = "Listing receipt",
+                    text = stringResource(R.string.ui_listing_receipt),
                     modifier = Modifier
                         .padding(horizontal = 4.dp)
                         .semantics { heading() },
@@ -245,7 +247,7 @@ internal fun ListingScreen(
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Text(
-                            text = "Transaction signature",
+                            text = stringResource(R.string.ui_transaction_signature),
                             style = MaterialTheme.typography.titleSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -269,7 +271,7 @@ internal fun ListingScreen(
                                 IconButton(
                                     onClick = {
                                         context.getSystemService(ClipboardManager::class.java)
-                                            .setPrimaryClip(ClipData.newPlainText("Transaction signature", state.signature))
+                                            .setPrimaryClip(ClipData.newPlainText(context.getString(R.string.ui_transaction_signature), state.signature))
                                         copiedSig = true
                                         scope.launch {
                                             delay(2000)
@@ -279,7 +281,7 @@ internal fun ListingScreen(
                                 ) {
                                     Icon(
                                         painter = painterResource(if (copiedSig) R.drawable.ms_check else R.drawable.ms_content_copy),
-                                        contentDescription = if (copiedSig) "Signature copied" else "Copy signature",
+                                        contentDescription = if (copiedSig) stringResource(R.string.ui_signature_copied) else stringResource(R.string.ui_copy_signature),
                                         tint = if (copiedSig) npn.successText else MaterialTheme.colorScheme.primary
                                     )
                                 }
@@ -291,7 +293,7 @@ internal fun ListingScreen(
                             shape = CircleShape,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Text("View on Orb")
+                            Text(stringResource(R.string.ui_view_on_orb))
                             Spacer(Modifier.width(8.dp))
                             Icon(
                                 painter = painterResource(R.drawable.ms_open_in_new),
@@ -336,13 +338,13 @@ internal fun ListingScreen(
                         )
                         Spacer(Modifier.width(12.dp))
                         Text(
-                            text = if (leaving) "Rent to be returned" else "One-time setup cost",
+                            text = if (leaving) stringResource(R.string.ui_rent_to_be_returned) else stringResource(R.string.ui_one_time_setup_cost),
                             style = MaterialTheme.typography.titleMedium,
                             color = npn.heroSubtext
                         )
                     }
                     Text(
-                        text = state.total ?: if (checking) "Calculating…" else "Unavailable",
+                        text = state.total ?: if (checking) stringResource(R.string.ui_calculating) else stringResource(R.string.ui_unavailable),
                         style = MaterialTheme.typography.headlineLarge.tabular(),
                         color = if (leaving) npn.heroAccent else npn.onHeroContainer,
                         fontWeight = FontWeight.SemiBold,
@@ -362,18 +364,18 @@ internal fun ListingScreen(
                         .padding(18.dp),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    CostLine(if (leaving) "Listing rent refund" else "Listing rent", state.rent, checking)
-                    if (!leaving) CostLine("NEIRO account rent", state.ataRent, checking)
+                    CostLine(if (leaving) stringResource(R.string.ui_listing_rent_refund) else stringResource(R.string.ui_listing_rent), state.rent, checking)
+                    if (!leaving) CostLine(stringResource(R.string.ui_neiro_account_rent), state.ataRent, checking)
                     Text(
-                        text = if (leaving) "Only this device leaves. Your NEIRO stays in the wallet’s fee account."
-                            else "Leaving refunds this device’s listing rent. The NEIRO account stays open for this wallet.",
+                        text = if (leaving) stringResource(R.string.ui_only_this_device_leaves_your_neiro_stays)
+                            else stringResource(R.string.ui_leaving_refunds_this_device_s_listing_rent),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                    CostLine(if (leaving) "Maximum closing fee" else "Network fee", state.fee, checking)
+                    CostLine(if (leaving) stringResource(R.string.ui_maximum_closing_fee) else stringResource(R.string.ui_network_fee), state.fee, checking)
                     Text(
-                        text = "Paid to Solana. Non-refundable.",
+                        text = stringResource(R.string.ui_paid_to_solana_non_refundable),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -391,8 +393,8 @@ internal fun ListingScreen(
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        CostLine("Customer pricing", state.price, false)
-                        CostLine("Max fee sponsored per tx", state.limit, false)
+                        CostLine(stringResource(R.string.ui_customer_pricing), state.price, false)
+                        CostLine(stringResource(R.string.ui_max_fee_sponsored_per_tx), state.limit, false)
                     }
                 }
             }
@@ -403,7 +405,7 @@ internal fun ListingScreen(
                     shape = CircleShape,
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Text("View public listing details")
+                    Text(stringResource(R.string.ui_view_public_listing_details))
                 }
             }
             Spacer(Modifier.height(4.dp))
@@ -413,20 +415,20 @@ internal fun ListingScreen(
     if (details) {
         AlertDialog(
             onDismissRequest = { details = false },
-            title = { Text("Public listing") },
+            title = { Text(stringResource(R.string.ui_public_listing)) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Operator URL", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.ui_operator_url), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         SelectionContainer {
                             Text(
-                                text = if (leaving) url else "Activates when Solana finalizes your listing.",
+                                text = if (leaving) url else stringResource(R.string.ui_activates_when_solana_finalizes_your_listing),
                                 style = MaterialTheme.typography.bodySmall.mono()
                             )
                         }
                     }
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Operator wallet", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                        Text(stringResource(R.string.ui_operator_wallet), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
                         SelectionContainer {
                             Text(
                                 text = payer,
@@ -437,7 +439,7 @@ internal fun ListingScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = { details = false }) { Text("Done") }
+                TextButton(onClick = { details = false }) { Text(stringResource(R.string.ui_done)) }
             }
         )
     }
@@ -457,7 +459,7 @@ private fun CostLine(name: String, value: String?, checking: Boolean) {
             color = MaterialTheme.colorScheme.onSurfaceVariant
         )
         Text(
-            text = value ?: if (checking) "Checking…" else "—",
+            text = value ?: if (checking) stringResource(R.string.ui_checking) else "—",
             style = MaterialTheme.typography.titleSmall.tabular(),
             fontWeight = FontWeight.SemiBold
         )

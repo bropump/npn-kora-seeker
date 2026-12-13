@@ -12,19 +12,19 @@ final class Chain {
     static final String NEIRO = "CTg3ZgYx79zrE1MteDVkmkcGniiFrK1hJ6yiabropump";
     private static final long MAINNET_CACHE_TTL_MS = 5 * 60_000L;
     private static final int CACHE_LIMIT = 32;
-    private static final int RENT_CACHE_LIMIT = 128;
+    private static final long RENT_TTL_MS = 60_000L;
 
-    private static final class VerifiedMainnet {
-        final long verifiedAt;
-        final long slot;
-        VerifiedMainnet(long verifiedAt, long slot) {
-            this.verifiedAt = verifiedAt;
-            this.slot = slot;
+    private static final class TimedValue {
+        final long storedAt;
+        final long value;
+        TimedValue(long storedAt, long value) {
+            this.storedAt = storedAt;
+            this.value = value;
         }
     }
 
-    private static final ConcurrentHashMap<String, VerifiedMainnet> mainnetCache = new ConcurrentHashMap<>();
-    private static final ConcurrentHashMap<String, Long> rentCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, TimedValue> mainnetCache = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, TimedValue> rentCache = new ConcurrentHashMap<>();
 
     static final ExecutorService IO = Executors.newCachedThreadPool(r -> {
         Thread t = new Thread(r, "npn-rpc");
@@ -52,18 +52,18 @@ final class Chain {
 
     static long checkMainnet(String url) throws Exception {
         requireHttps(url);
-        VerifiedMainnet cached = mainnetCache.get(url);
-        if (cached != null && SystemClock.elapsedRealtime() - cached.verifiedAt < MAINNET_CACHE_TTL_MS) {
-            return cached.slot;
+        TimedValue cached = mainnetCache.get(url);
+        if (cached != null && SystemClock.elapsedRealtime() - cached.storedAt < MAINNET_CACHE_TTL_MS) {
+            return cached.value;
         }
         return checkMainnetFresh(url);
     }
 
     static long checkMainnetFresh(String url) throws Exception {
         requireHttps(url);
-        if (!OperatorKey.MAINNET.equals(callRaw(url, "getGenesisHash", new JSONArray())))
+        if (!OperatorKey.MAINNET.equals(call(url, "getGenesisHash", new JSONArray())))
             throw new IllegalArgumentException("This RPC is on a different Solana network. Select mainnet.");
-        JSONObject result = (JSONObject) callRaw(url, "getAccountInfo",
+        JSONObject result = (JSONObject) call(url, "getAccountInfo",
             new JSONArray().put(NEIRO).put(new JSONObject().put("encoding", "jsonParsed").put("commitment", "confirmed")));
         JSONObject mint = result.optJSONObject("value");
         if (mint == null || !TOKEN_PROGRAM.equals(mint.optString("owner")))
@@ -74,34 +74,24 @@ final class Chain {
             throw new IllegalArgumentException("RPC returned an invalid NEIRO mint.");
         long slot = result.getJSONObject("context").getLong("slot");
         if (mainnetCache.size() >= CACHE_LIMIT) mainnetCache.clear();
-        mainnetCache.put(url, new VerifiedMainnet(SystemClock.elapsedRealtime(), slot));
+        mainnetCache.put(url, new TimedValue(SystemClock.elapsedRealtime(), slot));
         return slot;
     }
 
     static long rentExemption(String url, int size) throws Exception {
         if (size < 0) throw new IllegalArgumentException("Invalid rent size");
         String key = url + '\0' + size;
-        Long cached = rentCache.get(key);
-        if (cached != null) return cached;
-        long rent = ((Number) callRaw(url, "getMinimumBalanceForRentExemption", new JSONArray().put(size))).longValue();
+        TimedValue cached = rentCache.get(key);
+        if (cached != null && SystemClock.elapsedRealtime() - cached.storedAt < RENT_TTL_MS) return cached.value;
+        long rent = ((Number) call(url, "getMinimumBalanceForRentExemption", new JSONArray().put(size))).longValue();
         if (rent <= 0) throw new IOException("Invalid rent exemption response");
-        if (rentCache.size() >= RENT_CACHE_LIMIT) rentCache.clear();
-        rentCache.put(key, rent);
+        if (rentCache.size() >= CACHE_LIMIT) rentCache.clear();
+        rentCache.put(key, new TimedValue(SystemClock.elapsedRealtime(), rent));
         return rent;
     }
 
+    // Explicit RPC calls always preserve the full commitment/config and bypass rent estimates.
     static Object call(String url, String method, Object params) throws Exception {
-        if ("getMinimumBalanceForRentExemption".equals(method) && params instanceof JSONArray) {
-            JSONArray arr = (JSONArray) params;
-            if (arr.length() >= 1 && arr.opt(0) instanceof Number) {
-                int size = arr.getInt(0);
-                if (size >= 0) return rentExemption(url, size);
-            }
-        }
-        return callRaw(url, method, params);
-    }
-
-    private static Object callRaw(String url, String method, Object params) throws Exception {
         JSONObject request = new JSONObject().put("jsonrpc", "2.0").put("id", 1).put("method", method).put("params", params);
         requireHttps(url);
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();

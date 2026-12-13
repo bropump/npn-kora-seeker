@@ -1,30 +1,22 @@
-NPN Kora 0.28.3 · Neiro Payment Network · Solana mainnet
+NPN Kora · Neiro Payment Network · Solana mainnet
 
-Start and fund
-In Settings, add your Solana provider’s HTTPS mainnet URL. Tap Start on the Node tab. On its first start, Kora creates a local wallet with 12 recovery words unless you already selected a wallet. Its public URL activates after Solana finalizes the listing. Open Wallet → Fund SOL, enter an amount and tap Confirm funding. Choose your personal account in the wallet app and approve the transfer there. You can also send funds to the operator’s deposit address or scan its QR code.
+Install or update
+Open https://neiropay.com/install/ on an Android 13+ phone with a 64-bit ARM processor. Install NPN-Kora-Seeker.apk. Redis is included. For updates, use Settings → Software updates. Keep your existing installation and app data. If Android rejects an update, stop and check its source.
 
-Join
-Tap Finish setup. Join creates the registry listing and, when needed, the associated token account that receives NEIRO fees in one transaction. Zero NEIRO is sufficient. The review shows both rent deposits, the Solana network fee, customer pricing and the per-transaction fee cap. An existing empty NEIRO account adds zero token-account rent. An operator already listed without the account can tap Set up NEIRO account and approve just that account’s creation. Review the amounts and approve on your device. Your transaction receipt shows submission, confirmation and finality as the RPC reports them. Reopen it from Node → Network listing → View listing receipt. View on Orb opens the transaction in Orb. If connectivity drops after submission, the phone keeps the original signature so you can check it again. A successful listing and a reachable, verified operator are both required to serve public payments.
+Connect
+On Node or in Settings, enter your Solana provider’s private mainnet HTTPS address and save it. Choose a provider with WebSocket support. Keep the whole address private. The NPN price feed and NPN relay need no separate accounts.
 
-Your wallets
-Kora automatically co-signs eligible customer transactions using the selected operator wallet. SOL in the operator wallet pays Solana fees. NEIRO paid for sponsorship goes to the same operator wallet. NEIRO earned on the Node tab counts finalized sponsorship payments recorded by this installation since earnings tracking was added. Wallet shows the current SOL and NEIRO holdings, including deposits.
-To move SOL or NEIRO back, tap Withdraw on the Node or Wallet tab, select the asset, enter the amount and tap Confirm withdrawal. Choose the receiving account through the wallet UI. Review the transfer and authorize the operator signature on your device. Keep SOL available for fees and any required token-account rent. Your personal Seeker wallet approves transfers from its own funds and does not have to stay connected for Kora to run.
+Choose a wallet
+Create a dedicated operator wallet on Node, or use Wallet → Manage wallets to restore one or connect your own Privy or Google Cloud KMS signer. Stop the operator before switching wallets. Kora automatically signs eligible requests. Only fund it with SOL you are prepared to spend on sponsorship.
 
-Settings
-Margin charges network cost plus a percentage in NEIRO. Fixed charges a specified amount of NEIRO per eligible transaction, with an option to skip transactions when the fee would not cover cost. Free covers eligible transactions from the operator’s own SOL. The maximum network fee in SOL applies per sponsored transaction. The visible requests-per-second setting limits incoming Kora calls, including quotes. Stop the operator before applying policy changes. Restart and review any required listing update.
-Settings → Price feed selects the NEIRO and SOL prices used for fee quotes. NPN uses the free price.neiropay.app feed. Choose Jupiter to add a key and switch feeds after a successful price check. Add Jupiter key or Manage Jupiter key lets you save, verify, replace or delete a key independently of your active feed. Switching back to NPN keeps the key until you choose Delete key. The feed can be changed independently of the Solana RPC and your margin. Your provider URL is encrypted using Android Keystore. No shared premium provider key is bundled.
+Back up first
+In Manage wallets, open the wallet menu. For a new local wallet, save its recovery words offline or export an encrypted backup and keep the passphrase separately. Older device-bound keys cannot be exported. For remote signers, maintain access with your provider. Never share recovery words or signing credentials.
 
-Background operation and privacy
-Start runs a foreground service. Closing the app leaves it running. The tunnel reconnects at the same URL after connectivity returns. New relay URLs belong to this app installation. The active wallet still signs payments and the mainnet listing. On an existing listing, verify and apply the new relay route and approve the listing update when ready. A previously started session can resume after an app update or reboot and first unlock. Android Force stop and device battery restrictions can interrupt service. Disconnected devices cannot serve requests. Public clients and the registry see the relay URL. The relay host and its network provider can see the tunnel connection IP. RPC and pricing providers can see connections from the phone.
+Fund and join
+Use Fund to send SOL from your personal wallet, or Receive to show the operator QR code. Check the address and approve in your wallet. On Node, finish setup. Review the current rent, fees and limits before approving. Joining creates the listing and any missing NEIRO fee account. No starting NEIRO balance is needed. If confirmation is slow, check the existing receipt before trying again.
 
-Leave or stop
-Stop operator takes the phone offline. A verified listing shows Listed · Offline and keeps its URL. Start reconnects the phone. Leave network appears after the registry record exists. Leave closes this installation’s listing and returns its listing rent. The wallet’s NEIRO account stays open with its tokens and account rent, so other installations can continue collecting fees. A new device uses a separate listing and pays its own listing rent even if the signer is shared. Existing signed listings keep working at their original URL. If prompted, upgrade the relay before approving a new listing. Network fees are spent. Withdraw remaining SOL and NEIRO before uninstalling, clearing app data or resetting the Seeker. Original device-bound keys stay on the original device. New local wallets can also be restored with their recovery words. For recoverable wallets, save an encrypted backup in Wallet → Manage wallets → Export backup. Restore it with the same passphrase in NPN on Android or desktop. Use an in-place update signed with the same certificate.
+Control costs
+Margin adds a percentage to your cost. Fixed charges a set NEIRO amount. Free spends your SOL without a customer payment. The SOL limit caps sponsorship per transaction. Review any listing update after changing prices. The relay publishes a URL for this installation. A different installation has its own listing, even with a shared signer.
 
-Verification
-A physical Seeker registered on mainnet. Its listing and subsequent creation of its canonical NEIRO fee account both reached finality. The public Kora endpoint matched the operator signer and payment address. Android wallet SDK deposits of SOL and NEIRO, atomic setup and exit, nonempty account protection, and earnings accounting were tested on an isolated Solana ledger. A paid customer sponsorship on mainnet remains unverified.
-
-Wallet swaps and settings
-Wallet → Swap NEIRO to SOL shows the available NEIRO and a simulated Raydium quote. Review the minimum SOL received and fee, then approve. Save pricing and Save limits apply independently and restart an active operator. A change to advertised pricing opens Update listing for owner approval on the device. Managed RPC uses Android hardware-backed key attestation on a device with locked Verified Boot. Custom HTTPS RPC is available in Settings.
-
-Privy operator wallets
-In Wallet → Manage wallets, choose Connect Privy. Enter the credentials for your own operator wallet, verify it, and confirm its address. Privy signs remotely while Kora runs. Stop Kora before switching active wallets.
+Withdraw or stop
+Use Withdraw to select SOL or NEIRO, enter the amount and review the receiving account. Confirm the address and fees before approving. Swap quotes show the minimum SOL received. Stopping pauses service and keeps the listing. Leaving closes this installation’s listing and returns its rent. The NEIRO account stays open with its tokens.

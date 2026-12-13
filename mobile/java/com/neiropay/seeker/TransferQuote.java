@@ -28,14 +28,14 @@ final class TransferQuote {
         return new BigDecimal(amount.getString("amount")).longValueExact();
     }
     long maximum() { return sol < Math.addExact(fee, rent) ? 0 : token ? neiro : sol - fee; }
-    String problem(long amount) {
-        if (sol < Math.addExact(fee, rent)) return rent > 0 ? "More SOL is needed for the fee and the receiving token account." : "The sending wallet needs SOL for the network fee.";
-        if (token && neiro == 0) return "The sending wallet has no NEIRO available.";
-        if (amount <= 0) return "Enter an amount.";
-        if (amount > maximum()) return "Amount exceeds the available " + (token ? "NEIRO." : "SOL after fees.");
+    String problem(android.content.Context context, long amount) {
+        if (sol < Math.addExact(fee, rent)) return rent > 0 ? context.getString(R.string.ui_more_sol_fee_rent) : context.getString(R.string.ui_sender_needs_sol);
+        if (token && neiro == 0) return context.getString(R.string.ui_sender_no_neiro);
+        if (amount <= 0) return context.getString(R.string.ui_enter_amount);
+        if (amount > maximum()) return context.getString(token ? R.string.ui_amount_exceeds_your_available_neiro : R.string.ui_exceeds_sol);
         long left = sol - fee - rent - (token ? 0 : amount);
-        if (left > 0 && left < minimum) return "Leave at least " + units(minimum, 9) + " SOL after fees, or withdraw the full available SOL.";
-        if (!token && emptyDestination && amount < minimum) return "This new wallet needs at least " + units(minimum, 9) + " SOL to receive its first transfer.";
+        if (left > 0 && left < minimum) return context.getString(R.string.ui_minimum_sol_withdraw, units(minimum, 9));
+        if (!token && emptyDestination && amount < minimum) return context.getString(R.string.ui_minimum_sol_receive, units(minimum, 9));
         return "";
     }
     static TransferQuote load(String rpc, String source, String dest, long raw, boolean token) throws Exception {

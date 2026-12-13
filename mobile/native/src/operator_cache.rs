@@ -9,6 +9,10 @@ pub(super) fn configure(text: &str, endpoint: String) -> Result<Config> {
     let mut config: Config = toml::from_str(text)?;
     let cache = &mut config.kora.cache;
     cache.enabled = true;
+    // The Android feed owns a per-provider, five-second maximum lifetime.
+    // Both providers use Kora's Jupiter adapter, so a second persistent price
+    // cache would survive a feed switch. Keep account and blockhash caching.
+    cache.price_ttl = 0;
     cache.url = Some(endpoint);
     Ok(config)
 }

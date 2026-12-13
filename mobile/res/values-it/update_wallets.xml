@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">Aggiorna senza disinstallare NPN per conservare i tuoi wallet. Tieni una copia di backup separata.</string>
+    <string name="up_exported">Backup crittografato esportato su questo dispositivo</string>
+    <string name="up_unknown">Nessun backup confermato su questo dispositivo</string>
+    <string name="up_bound">Chiave legata al dispositivo · Non esportabile</string>
+    <string name="up_remote">Firma remota · Mantieni l’accesso al provider</string>
+    <string name="up_unavailable">Stato dei backup non disponibile</string>
+</resources>

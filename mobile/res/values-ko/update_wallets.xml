@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">지갑을 유지하려면 NPN을 삭제하지 말고 업데이트하세요. 백업은 별도로 보관하세요.</string>
+    <string name="up_exported">이 기기에서 암호화된 백업을 내보냈습니다</string>
+    <string name="up_unknown">이 기기에서 확인된 백업이 없습니다</string>
+    <string name="up_bound">기기 귀속 키 · 내보내기 불가</string>
+    <string name="up_remote">원격 서명 · 제공업체 계정에 계속 접근할 수 있어야 합니다</string>
+    <string name="up_unavailable">백업 상태를 확인할 수 없습니다</string>
+</resources>

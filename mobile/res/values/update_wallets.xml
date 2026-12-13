@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">Update in place to keep your wallets. Leave NPN installed and keep a separate backup.</string>
+    <string name="up_exported">Encrypted backup exported on this device</string>
+    <string name="up_unknown">No backup confirmed on this device</string>
+    <string name="up_bound">Device-bound key · Cannot be exported</string>
+    <string name="up_remote">Remote signer · Keep access to your provider</string>
+    <string name="up_unavailable">Wallet backup status unavailable</string>
+</resources>

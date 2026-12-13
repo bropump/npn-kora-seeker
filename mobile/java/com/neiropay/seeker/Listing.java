@@ -140,13 +140,20 @@ final class Listing {
         fee = ((JSONObject) rpc("getFeeForMessage", new JSONArray().put(msg).put(finalized()))).getLong("value");
         require(fee > 0 && fee <= 10000, "Unexpected listing transaction fee");
     }
-    String fundingTerms() {
-        return (rent == 0 ? "" : "Refundable rent   " + TransferQuote.units(rent, 9) + " SOL\nReturned when you leave the network.\n") + (ataRent() > 0 ? "NEIRO account rent   " + TransferQuote.units(ataRent(), 9) + " SOL\n" : "") + "Network fee   " + TransferQuote.units(fee, 9) + " SOL";
+    static long shortfall(long balance, long cost, long reserve) {
+        if (balance < 0 || cost < 0 || reserve < 0) throw new IllegalArgumentException("Invalid SOL amount");
+        return Math.max(0, Math.addExact(cost, reserve) - balance);
+    }
+    String fundingTerms(long needed, long reserve) {
+        return "Add " + TransferQuote.units(needed, 9) + " SOL to cover setup.\n"
+            + "Setup costs " + TransferQuote.units(setupCost(), 9) + " SOL including fees. "
+            + TransferQuote.units(reserve, 9) + " SOL stays in your wallet."
+            + (rent == 0 ? "" : "\nYou get " + TransferQuote.units(rent, 9) + " SOL in listing rent back when you leave.");
     }
     boolean hasSetupFunds() throws Exception {
         long balance = ((JSONObject) rpc("getBalance", new JSONArray().put(payer).put(finalized()))).getLong("value");
         long reserve = Chain.rentExemption(rpc, 0);
-        return balance >= setupCost() + reserve;
+        return shortfall(balance, setupCost(), reserve) == 0;
     }
     void requireFunds() throws Exception {
         require(hasSetupFunds(), "Fund SOL for setup and your operating balance first.");

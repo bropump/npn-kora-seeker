@@ -34,7 +34,7 @@ internal fun newerVersion(candidate: String, current: String): Boolean {
     return false
 }
 
-internal class AppUpdates(context: Context) {
+internal class AppUpdates(private val context: Context) {
     private val prefs = context.getSharedPreferences("release-check", Context.MODE_PRIVATE)
     val official = context.packageName == BuildConfig.OFFICIAL_PACKAGE_ID &&
         BuildTrust.apkSignerSha256(context) == OFFICIAL_CERT
@@ -90,14 +90,14 @@ internal class AppUpdates(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            error = "Couldn’t check GitHub. Try again."
+            error = context.getString(R.string.ui_couldn_t_check_github_try_again)
         } finally {
             checking = false
         }
     }
 
     suspend fun install(context: Context) {
-        if (!official || !available || downloading) return
+        if (!official || !available || checking || downloading) return
         val version = latest
         val expected = assetDigest
         val size = assetSize
@@ -123,6 +123,7 @@ internal class AppUpdates(context: Context) {
                 }
                 target
             }
+            currentCoroutineContext().ensureActive()
             val uri = FileProvider.getUriForFile(context, "${context.packageName}.updates", file)
             val intent = Intent(Intent.ACTION_VIEW).setDataAndType(uri, "application/vnd.android.package-archive")
                 .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -130,7 +131,7 @@ internal class AppUpdates(context: Context) {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
-            error = "Couldn’t download, verify or open the signed update. Check your connection and try again."
+            error = context.getString(R.string.ui_couldn_t_download_verify_or_open_the)
         } finally {
             downloading = false
         }

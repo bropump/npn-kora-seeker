@@ -73,7 +73,7 @@ class ClaimRelayActivity : ComponentActivity() {
         return true
     }
 
-    private fun refresh() = task("Checking Cloudflare claim") {
+    private fun refresh() = task(getString(R.string.ui_checking_cloudflare_claim)) {
         val p = withContext(Dispatchers.IO) { claim.pending() }
         pending = p
         ready = true
@@ -97,7 +97,7 @@ class ClaimRelayActivity : ComponentActivity() {
             try { work() }
             catch (e: CancellationException) { throw e }
             catch (e: CloudflareClaim.Failure) { error = e.message.orEmpty() }
-            catch (_: Exception) { error = "Couldn’t finish setup. Check your connection and try again." }
+            catch (_: Exception) { error = getString(R.string.ui_couldn_t_finish_setup_check_your_connection) }
             finally { busy = "" }
         }
     }
@@ -108,7 +108,7 @@ class ClaimRelayActivity : ComponentActivity() {
         startActivity(Intent(Intent.ACTION_VIEW,Uri.parse(url)).addCategory(Intent.CATEGORY_BROWSABLE).putExtras(extras))
         true
     } catch (_: android.content.ActivityNotFoundException) {
-        error = "Install a browser to open Cloudflare."
+        error = getString(R.string.ui_install_a_browser_to_open_cloudflare)
         false
     }
 
@@ -138,7 +138,7 @@ class ClaimRelayActivity : ComponentActivity() {
         }
     }
 
-    private fun prepare() = task("Creating your relay") {
+    private fun prepare() = task(getString(R.string.ui_creating_your_relay)) {
         pending = withContext(Dispatchers.IO) { claim.prepare() }
         pending?.let(::openClaim)
     }
@@ -150,20 +150,20 @@ class ClaimRelayActivity : ComponentActivity() {
         val expired = p != null && System.currentTimeMillis() >= p.expires
         val npn = LocalNpnColors.current
         Scaffold(topBar = {
-            TopAppBar(title = { Text("Cloudflare relay") }, navigationIcon = {
-                IconButton(onClick = ::finish) { Icon(painterResource(R.drawable.ms_arrow_back),"Back") }
+            TopAppBar(title = { Text(getString(R.string.ui_cloudflare_relay)) }, navigationIcon = {
+                IconButton(onClick = ::finish) { Icon(painterResource(R.drawable.ms_arrow_back),getString(R.string.ui_back)) }
             })
         }, bottomBar = {
             Surface(color = MaterialTheme.colorScheme.surfaceContainerLow) {
                 FlowRow(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 16.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = ::finish, enabled = available) { Text(if (p == null) "Cancel" else "Back") }
-                    if (p == null && ready) Button(onClick = ::prepare, enabled = available) { Text("Accept and create relay") }
-                    else if (p == null) OutlinedButton(onClick = { recreate() }, enabled = available) { Text("Retry") }
+                    TextButton(onClick = ::finish, enabled = available) { Text(if (p == null) getString(R.string.ui_cancel) else getString(R.string.ui_back)) }
+                    if (p == null && ready) Button(onClick = ::prepare, enabled = available) { Text(getString(R.string.ui_accept_and_create_relay)) }
+                    else if (p == null) OutlinedButton(onClick = { recreate() }, enabled = available) { Text(getString(R.string.ui_retry)) }
                     else if (!expired && p.url.isNotEmpty())
-                        Button(onClick = { openClaim(p) }, enabled = available) { Text("Open Cloudflare") }
-                    else if (p.claimed) Button(onClick = ::refresh, enabled = available) { Text("Check again") }
+                        Button(onClick = { openClaim(p) }, enabled = available) { Text(getString(R.string.ui_open_cloudflare)) }
+                    else if (p.claimed) Button(onClick = ::refresh, enabled = available) { Text(getString(R.string.ui_check_again)) }
                 }
             }
         }) { inset ->
@@ -172,37 +172,37 @@ class ClaimRelayActivity : ComponentActivity() {
                 Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(32.dp)).npnHeroBackdrop(npn).padding(24.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Icon(painterResource(R.drawable.ms_dns), null, Modifier.size(32.dp), tint = npn.onHeroContainer)
-                    Text(if (p == null) "Set up your relay" else "Claim your relay", style = MaterialTheme.typography.headlineMedium,
+                    Text(if (p == null) getString(R.string.ui_set_up_your_relay) else getString(R.string.ui_claim_your_relay), style = MaterialTheme.typography.headlineMedium,
                         color = npn.onHeroContainer)
-                    Text(p?.origin?.removePrefix("https://") ?: "This creates a separate Cloudflare account for this Worker.",
+                    Text(p?.origin?.removePrefix("https://") ?: getString(R.string.ui_this_creates_a_separate_cloudflare_account_for),
                         style = MaterialTheme.typography.bodyLarge, color = npn.heroSubtext)
                 }
                 if (p == null) {
-                    Text("Claim it within one hour using your usual Cloudflare login. It will appear as another account in your dashboard.")
+                    Text(getString(R.string.ui_claim_it_within_one_hour_using_your))
                     Surface(shape = MaterialTheme.shapes.large, color = MaterialTheme.colorScheme.surfaceContainer) {
                         Column(Modifier.fillMaxWidth().padding(16.dp),verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text("Installation ID",style = MaterialTheme.typography.labelLarge)
+                            Text(getString(R.string.ui_installation_id),style = MaterialTheme.typography.labelLarge)
                             Text(nodeId.take(8) + "…" + nodeId.takeLast(8),style = MaterialTheme.typography.titleMedium)
                         }
                     }
-                    Text("Creating a relay means you accept Cloudflare’s Terms of Service and Privacy Policy.",
+                    Text(getString(R.string.ui_creating_a_relay_means_you_accept_cloudflare),
                         style = MaterialTheme.typography.bodyMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        TextButton(onClick = { browse(CloudflareClaim.TERMS) }) { Text("Terms of Service") }
-                        TextButton(onClick = { browse(CloudflareClaim.PRIVACY) }) { Text("Privacy Policy") }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        TextButton(onClick = { browse(CloudflareClaim.TERMS) }) { Text(getString(R.string.ui_terms_of_service)) }
+                        TextButton(onClick = { browse(CloudflareClaim.PRIVACY) }) { Text(getString(R.string.ui_privacy_policy)) }
                     }
                 } else {
                     val time = DateTimeFormatter.ofPattern("HH:mm z").withZone(ZoneId.systemDefault()).format(Instant.ofEpochMilli(p.expires))
                     Text(when {
-                        p.claimed -> "Cloudflare confirmed the claim. Checking this operator’s relay."
-                        expired -> "The claim window ended before this phone could confirm it."
-                        else -> "Finish the claim in Cloudflare by $time, then close the browser tab. Your phone will check it automatically."
+                        p.claimed -> getString(R.string.ui_cloudflare_confirmed_the_claim_checking_this_operator)
+                        expired -> getString(R.string.ui_the_claim_window_ended_before_this_phone)
+                        else -> getString(R.string.ui_finish_the_claim_in_cloudflare_by_then, time)
                     })
                     if (!expired && p.url.isNotEmpty())
-                        OutlinedButton(onClick = ::refresh, enabled = available) { Text("Check again") }
+                        OutlinedButton(onClick = ::refresh, enabled = available) { Text(getString(R.string.ui_check_again)) }
                     if (expired && !p.claimed) TextButton(onClick = {
-                        task("Clearing expired setup") { withContext(Dispatchers.IO) { claim.forgetExpired() }; pending = null }
-                    }, enabled = available) { Text("Start a new claim") }
+                        task(getString(R.string.ui_clearing_expired_setup)) { withContext(Dispatchers.IO) { claim.forgetExpired() }; pending = null }
+                    }, enabled = available) { Text(getString(R.string.ui_start_a_new_claim)) }
                 }
                 if (!available) Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(modifier = Modifier.size(20.dp),strokeWidth = 2.dp)

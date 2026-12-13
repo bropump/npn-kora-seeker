@@ -39,7 +39,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private boolean balanceRefreshRequested = true;
     private boolean autoSetup;
     private boolean wasRunning;
-    private boolean setupNeedsSol;
     private String secret = "";
     private String advanced = "";
     private JSONObject saved = new JSONObject();
@@ -83,8 +82,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             uiState.setReconnectCheckedRelay(!configuredNodeRoutes());
             getSharedPreferences("cloudflare-claim", MODE_PRIVATE).edit().clear().commit();
             uiState.setHasPersonalSetup(false);
-            note("Cloudflare relay linked. Select Use relay to switch.");
-        } catch (Exception e) { note("Could not save your relay. Reopen Cloudflare setup to retry."); }
+            note(getString(R.string.ui_cloudflare_relay_linked_select_use_relay_to));
+        } catch (Exception e) { note(getString(R.string.ui_could_not_save_your_relay_reopen_cloudflare)); }
     }
 
     private boolean checkingCloudflareClaim;
@@ -191,10 +190,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             saved = SettingsVault.loadOperator(this);
         } catch (Exception unreadable) {
             new com.google.android.material.dialog.MaterialAlertDialogBuilder(this)
-                .setTitle("Unlock saved settings")
-                .setMessage("Android could not open the saved configuration. Unlock the phone and retry.")
-                .setPositiveButton("Retry", (dialog, which) -> recreate())
-                .setNegativeButton("Close", (dialog, which) -> finish())
+                .setTitle(getString(R.string.ui_unlock_saved_settings))
+                .setMessage(getString(R.string.ui_android_could_not_open_the_saved_configuration))
+                .setPositiveButton(getString(R.string.ui_retry), (dialog, which) -> recreate())
+                .setNegativeButton(getString(R.string.ui_close), (dialog, which) -> finish())
                 .setOnCancelListener(dialog -> finish()).show();
             return;
         }
@@ -213,7 +212,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         try {
             showPriceSettings(PriceFeedSettings.load(this));
         } catch (Exception unreadable) {
-            settingsError = "Could not read the saved price feed.";
+            settingsError = getString(R.string.ui_could_not_read_the_saved_price_feed);
         }
         String initialRpc = savedRpc();
         uiState.setSavedRpcUrl(initialRpc);
@@ -249,26 +248,26 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         JSONObject initialInfo = operatorInfo();
         String initialPayer = initialInfo.optString("payer");
         uiState.setPayerAddress(initialPayer);
+        uiState.setManualSelection(initialInfo.optBoolean("manualSelection"));
         uiState.setStorageProtection(initialInfo.optString("storage"));
-        uiState.setWalletCreated(!initialPayer.isEmpty());
 
         MainScreen.attach(this, uiState, new MainScreenCallbacks() {
             @Override public void onStartNode() { autoSetup = true; startNode(); }
             @Override public void onStopNode() { stopNode(); }
-            @Override public void onSetupAction() { if (setupNeedsSol) openMoney(true); else openListing(false); }
+            @Override public void onSetupAction() { if (uiState.getSetupActionNeedsSol()) openMoney(true); else openListing(false); }
             @Override public void onManageWallets() { wallets.launch(new Intent(MainActivity.this, WalletManagerActivity.class)); }
             @Override public void onFundSol() { openMoney(true); }
             @Override public void onWithdraw() { openMoney(false); }
             @Override public void onOpenSwap() {
                 if (operatorInfo().optString("payer").isEmpty()) {
-                    note("Start the operator to create its wallet first.");
+                    note(getString(R.string.ui_start_the_operator_to_create_its_wallet));
                     return;
                 }
                 startActivity(new Intent(MainActivity.this, SwapActivity.class));
             }
             @Override public void onOpenDepositQr() {
                 if (operatorInfo().optString("payer").isEmpty()) {
-                    note("Start the operator to create its wallet first.");
+                    note(getString(R.string.ui_start_the_operator_to_create_its_wallet));
                     return;
                 }
                 startActivity(new Intent(MainActivity.this, OwnerActivity.class)
@@ -276,12 +275,12 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     .putExtra("depositOnly", true));
             }
             @Override public void onRefreshBalances() { balance(); }
-            @Override public void onCopyUrl() { copy("Operator URL", operatorInfo().optString("url")); }
+            @Override public void onCopyUrl() { copy(getString(R.string.ui_operator_url), operatorInfo().optString("url")); }
             @Override public void onOpenReceipt() {
                 startActivity(new Intent(MainActivity.this, ListingActivity.class).putExtra("receipt", true));
             }
             @Override public void onLeaveNetwork() { openListing(true); }
-            @Override public void onCopyAddress() { copy("Operator deposit address", operatorInfo().optString("payer")); }
+            @Override public void onCopyAddress() { copy(getString(R.string.ui_operator_deposit_address), operatorInfo().optString("payer")); }
             @Override public void onCopyActivePayer() { copyActivePayer(); }
             @Override public void onVerifyMainnet() { verifyMainnet(); }
             @Override public void onCheckRpc() { checkRpc(); }
@@ -299,7 +298,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     saved.remove("pendingTunnel");
                     SettingsVault.save(prefs, saved);
                     restoreRelaySelection();
-                } catch (Exception e) { note("Could not restore the relay selection."); }
+                } catch (Exception e) { note(getString(R.string.ui_could_not_restore_the_relay_selection)); }
             }
             @Override public void onVerifyRelay() { verifyRelay(); }
             @Override public void onOpenWorkerUpgrade() {
@@ -310,7 +309,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     String script = new String(input.readAllBytes(), StandardCharsets.UTF_8);
                     getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("NPN personal Worker code", script));
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://dash.cloudflare.com/?to=/:account/workers-and-pages")));
-                } catch (Exception e) { note("Couldn’t open the Worker update. Try again."); }
+                } catch (Exception e) { note(getString(R.string.ui_couldn_t_open_the_worker_update_try)); }
             }
             @Override public void onOpenCloudflare() {
                 if (removingRelay) return;
@@ -321,7 +320,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                             if (!isDestroyed() && !removingRelay)
                                 cloudflareSetup.launch(new Intent(MainActivity.this, ClaimRelayActivity.class).putExtra("node", node));
                         });
-                    } catch (Exception e) { runOnUiThread(() -> note("Could not open this installation’s relay key.")); }
+                    } catch (Exception e) { runOnUiThread(() -> note(getString(R.string.ui_could_not_open_this_installation_s_relay))); }
                 });
             }
             @Override public void onOpenBatterySettings() {
@@ -341,13 +340,13 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             @Override public void onResetTomlToForm() {
                 saveAdvanced("");
             }
-            @Override public void onConfirmBunnyPreset() {
+            @Override public void onReviewPreset() {
                 try (InputStream in = getAssets().open("bunny.toml")) {
                     String preset = new String(in.readAllBytes(), StandardCharsets.UTF_8);
                     uiState.setTomlDraft(preset);
                     uiState.setTomlEditorOpen(true);
                 } catch (Exception e) {
-                    note("Unable to load the operator template.");
+                    note(getString(R.string.ui_unable_to_load_the_operator_template));
                 }
             }
             @Override public void onSavePricing() { savePricing(); }
@@ -363,11 +362,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 try {
                     startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://orbmarkets.io/tx/" + signature)));
                 } catch (Exception e) {
-                    note("Unable to open transaction link.");
+                    note(getString(R.string.ui_unable_to_open_transaction_link));
                 }
             }
             @Override public void onCopySignature(String signature) {
-                copy("Transaction signature", signature);
+                copy(getString(R.string.ui_transaction_signature), signature);
             }
         });
 
@@ -394,11 +393,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         uiState.setHasPersonalSetup(false);
                         restoreRelaySelection();
                         if (servicePresent()) startService(new Intent(this, OperatorService.class).setAction(OperatorService.RELAY_REMOVED));
-                        note("Personal relay removed from this phone.");
-                    } catch (Exception e) { note("Could not save your relay settings. Retry removal."); }
+                        note(getString(R.string.ui_personal_relay_removed_from_this_phone));
+                    } catch (Exception e) { note(getString(R.string.ui_could_not_save_your_relay_settings_retry)); }
                 });
             } catch (Exception e) {
-                runOnUiThread(() -> { removingRelay = false; if (!isDestroyed()) note("Could not remove the personal relay. Try again."); });
+                runOnUiThread(() -> { removingRelay = false; if (!isDestroyed()) note(getString(R.string.ui_could_not_remove_the_personal_relay_try)); });
             }
         });
     }
@@ -414,7 +413,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 autoSetup = true;
                 startNode();
             } else {
-                note("Start the operator to create its wallet first.");
+                note(getString(R.string.ui_start_the_operator_to_create_its_wallet));
             }
             return;
         }
@@ -453,18 +452,18 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             boolean saved = prefs.edit().putString("priceMode", fees.getMode())
                     .putString("margin", fees.getMargin()).putString("fixedNeiro", fees.getFixed())
                     .putBoolean("strictFee", fees.getStrict()).commit();
-            if (!saved) { note("Could not save pricing."); return; }
+            if (!saved) { note(getString(R.string.ui_could_not_save_pricing)); return; }
             uiState.setSavedFees(fees);
-            applySavedChange("Pricing");
+            applySavedChange(getString(R.string.ui_pricing));
         } catch (IllegalArgumentException invalid) { note(invalid.getMessage()); }
     }
 
     private long limitLamports(OperatorLimits limits) {
-        return PriceForm.units(limits.getCap(), 9, "Enter a positive SOL limit with up to nine decimal places.");
+        return positiveUnits(limits.getCap(), 9, getString(R.string.ui_enter_a_positive_sol_limit_with_up));
     }
 
     private long limitRate(OperatorLimits limits) {
-        return PriceForm.units(limits.getRate(), 0, "Enter a positive whole number of requests per second.");
+        return positiveUnits(limits.getRate(), 0, getString(R.string.ui_enter_a_positive_whole_number_of_requests));
     }
 
     private void saveLimits() {
@@ -473,10 +472,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             limitLamports(limits);
             limitRate(limits);
             if (!prefs.edit().putString("capSol", limits.getCap()).putString("rate", limits.getRate()).commit()) {
-                note("Could not save limits."); return;
+                note(getString(R.string.ui_could_not_save_limits)); return;
             }
             uiState.setSavedLimits(limits);
-            applySavedChange("Limits");
+            applySavedChange(getString(R.string.ui_limits));
         } catch (IllegalArgumentException invalid) { note(invalid.getMessage()); }
     }
 
@@ -493,16 +492,16 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             saved = next;
             advanced = toml;
             uiState.setCustomToml(toml);
-            applySavedChange("Configuration");
-        } catch (Exception failure) { note("Could not save your configuration."); }
+            applySavedChange(getString(R.string.ui_configuration));
+        } catch (Exception failure) { note(getString(R.string.ui_could_not_save_your_configuration)); }
     }
 
     private void applySavedChange(String name) {
         if (servicePresent() && !stopRequested) {
             stopNode();
             restartForSettings = stopRequested;
-            note(name + (restartForSettings ? " saved. Restarting Kora…" : " saved. Restart Kora to apply."));
-        } else note(name + " saved.");
+            note(getString(restartForSettings ? R.string.ui_restart_now : R.string.ui_restart_later, name));
+        } else note(getString(R.string.ui_settings_saved, name));
     }
 
     private String priceToml(CustomerFees fees) {
@@ -510,7 +509,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         String head = "type = \"" + mode + "\"";
         if ("free".equals(mode)) return head;
         if ("fixed".equals(mode)) {
-            long raw = PriceForm.units(fees.getFixed(), 6, "Enter a positive NEIRO fee with up to six decimal places.");
+            long raw = positiveUnits(fees.getFixed(), 6, getString(R.string.ui_enter_a_positive_neiro_fee_with_up));
             return head + "\namount = " + raw + "\ntoken = \"" + Chain.NEIRO + "\"\nstrict = " + fees.getStrict();
         }
         BigDecimal value;
@@ -518,7 +517,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             value = new BigDecimal(fees.getMargin().trim());
             if (value.signum() < 0 || !Double.isFinite(value.doubleValue())) throw new NumberFormatException();
         } catch (NumberFormatException e) {
-            throw new IllegalArgumentException("Enter a nonnegative markup percentage.");
+            throw new IllegalArgumentException(getString(R.string.ui_enter_a_nonnegative_markup_percentage));
         }
         return head + "\nmargin = " + value.movePointLeft(2).stripTrailingZeros().toPlainString();
     }
@@ -550,8 +549,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         starting = false;
         autoSetup = false;
         runChange++;
-        uiState.setStatusHeadline("Stopping…");
-        uiState.setStatusSubtitle("Disconnecting your operator.");
+        uiState.setStatusHeadline(getString(R.string.ui_stopping));
+        uiState.setStatusSubtitle(getString(R.string.ui_disconnecting_your_operator));
         uiState.setRunningLive(false);
         uiState.setTransitioning(true);
         uiState.setStopEnabled(false);
@@ -561,7 +560,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             scheduleStatus();
         } catch (RuntimeException e) {
             stopRequested = false;
-            note("Couldn’t stop the operator. Try again.");
+            note(getString(R.string.ui_couldn_t_stop_the_operator_try_again));
         }
     }
 
@@ -576,17 +575,17 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             if (choice == RelayChoice.Npn) origin = Relay.DEFAULT_ORIGIN;
             else if (choice == RelayChoice.Cloudflare) {
                 origin = uiState.getApprovedRelay();
-                if (origin.isEmpty()) throw new IllegalArgumentException("Finish Cloudflare setup to verify this relay.");
+                if (origin.isEmpty()) throw new IllegalArgumentException(getString(R.string.ui_finish_cloudflare_setup_to_verify_this_relay));
             } else {
                 origin = RelayVerifier.origin(uiState.getCustomRelayDraft(), wallet, node);
-                if (origin.equals(Relay.DEFAULT_ORIGIN)) throw new IllegalArgumentException("Choose NPN relay for this address.");
+                if (origin.equals(Relay.DEFAULT_ORIGIN)) throw new IllegalArgumentException(getString(R.string.ui_choose_npn_relay_for_this_address));
             }
             if (PhoneRelay.isWorker(origin) && !PhoneRelay.customWorker(origin) && !PhoneRelay.allowed(this, saved, origin))
-                throw new IllegalArgumentException("Complete Cloudflare setup on this phone to verify its Worker.");
+                throw new IllegalArgumentException(getString(R.string.ui_complete_cloudflare_setup_on_this_phone_to));
         } catch (Exception e) {
             uiState.setRelayCheckError(true);
             uiState.setRelayCheckMessage(e.getMessage() == null || e.getCause() instanceof java.net.URISyntaxException
-                    ? "Enter the public HTTPS relay URL." : e.getMessage());
+                    ? getString(R.string.ui_enter_the_public_https_relay_url) : e.getMessage());
             return;
         }
         final boolean allowLegacy = !wallet.isEmpty() && !savedNodeRoutes()
@@ -608,7 +607,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     uiState.setCheckingRelay(false);
                     if (!wallet.isEmpty() && !wallet.equals(operatorInfo().optString("payer"))) {
                         uiState.setRelayCheckError(true);
-                        uiState.setRelayCheckMessage("The operator wallet changed. Verify again.");
+                        uiState.setRelayCheckMessage(getString(R.string.ui_the_operator_wallet_changed_verify_again));
                         return;
                     }
                     if (choice == RelayChoice.Cloudflare && !result.nodeRoute) uiState.setLegacyPersonalOrigin(origin);
@@ -625,12 +624,12 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     }
                     String status;
                     switch (result.route) {
-                        case READY: status = "Verified. Start the operator to connect this installation."; break;
-                        case ONLINE: status = "Verified. Your operator is online at this relay."; break;
-                        case OFFLINE: status = "Relay reachable. Your operator is offline at this address."; break;
-                        default: status = "Relay reachable. This address has no active mainnet listing.";
+                        case READY: status = getString(R.string.ui_verified_start_the_operator_to_connect_this); break;
+                        case ONLINE: status = getString(R.string.ui_verified_your_operator_is_online_at_this); break;
+                        case OFFLINE: status = getString(R.string.ui_relay_reachable_your_operator_is_offline_at); break;
+                        default: status = getString(R.string.ui_relay_reachable_this_address_has_no_active);
                     }
-                    uiState.setRelayCheckMessage(result.nodeRoute ? status : status + " Update this relay in place to switch from your wallet URL to an installation URL.");
+                    uiState.setRelayCheckMessage(result.nodeRoute ? status : status + getString(R.string.ui_update_this_relay_in_place_to_switch));
                 });
             } catch (Exception e) {
                 runOnUiThread(() -> {
@@ -639,7 +638,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     uiState.setRelayCheckError(true);
                     if (choice == RelayChoice.Cloudflare && e instanceof RelayVerifier.LegacyWorker) uiState.setLegacyPersonalOrigin(origin);
                     uiState.setRelayCheckMessage(e instanceof RelayVerifier.Failure || e instanceof RelayVerifier.LegacyWorker ? e.getMessage()
-                            : "Couldn’t reach the relay. Check the address and your connection.");
+                            : getString(R.string.ui_couldn_t_reach_the_relay_check_the));
                 });
             }
         });
@@ -673,14 +672,14 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     && operatorInfo().optString("payer").equals(uiState.getCustomRelayWallet());
             if (custom && (selection.isEmpty() || !selection.equals(uiState.getCheckedCustomOrigin())
                     || (!sameNode && !sameLegacyWallet)))
-                throw new IllegalArgumentException("Check the custom relay before applying it.");
-            if (selection.isEmpty()) throw new IllegalArgumentException("Finish Cloudflare setup or choose another relay.");
+                throw new IllegalArgumentException(getString(R.string.ui_check_the_custom_relay_before_applying_it));
+            if (selection.isEmpty()) throw new IllegalArgumentException(getString(R.string.ui_finish_cloudflare_setup_or_choose_another_relay));
             String relayOrigin = Relay.savedOrigin(selection);
             JSONObject nextSettings = new JSONObject(saved.toString());
             nextSettings.remove(PhoneRelay.PREVIOUS_WORKER);
             if (custom) nextSettings.put(PhoneRelay.CUSTOM, relayOrigin).put("customSharedRoutes", uiState.getCustomSharedRoutes())
                     .put("customRelayWallet", uiState.getCustomRelayWallet());
-            if (!PhoneRelay.allowed(this, nextSettings, relayOrigin)) throw new IllegalArgumentException("This relay is not paired with this phone.");
+            if (!PhoneRelay.allowed(this, nextSettings, relayOrigin)) throw new IllegalArgumentException(getString(R.string.ui_this_relay_is_not_paired_with_this));
             boolean nodeMode = relayOrigin.equals(checkedNodeOrigin) ? checkedNodeMode : sameNode || !relayOrigin.equals(previous) || savedNodeRoutes();
             nextSettings.put(RelayIdentity.NODE_ROUTES, nodeMode).put(RelayIdentity.NODE, node);
             if (nodeMode) nextSettings.remove(RelayIdentity.LEGACY_PAYER);
@@ -703,9 +702,9 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     .putExtra(PhoneRelay.PREVIOUS_WORKER, saved.optString(PhoneRelay.PREVIOUS_WORKER))
                     .putExtra("customRelayWallet", saved.optString("customRelayWallet"))
                     .putExtra(PhoneRelay.CUSTOM, saved.optString(PhoneRelay.CUSTOM)));
-                note("Relay saved. Connecting to " + Uri.parse(relayOrigin).getAuthority() + "…");
-            } else note("Relay saved. It will connect when you start the operator.");
-        } catch (Exception e) { note(e instanceof IllegalArgumentException ? e.getMessage() : "Could not apply the relay."); }
+                note(getString(R.string.ui_relay_saved_connecting_to) + Uri.parse(relayOrigin).getAuthority() + "…");
+            } else note(getString(R.string.ui_relay_saved_it_will_connect_when_you));
+        } catch (Exception e) { note(e instanceof IllegalArgumentException ? e.getMessage() : getString(R.string.ui_could_not_apply_the_relay)); }
     }
 
     private void startNode() {
@@ -720,7 +719,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             }
             String relayOrigin = Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN));
             boolean sharedRoutes = relayOrigin.equals(Relay.DEFAULT_ORIGIN) || saved.optBoolean("sharedRoutes", !saved.has("relay"));
-            if (!PhoneRelay.allowed(this, saved, relayOrigin)) throw new IllegalArgumentException("This relay is not paired with this phone.");
+            if (!PhoneRelay.allowed(this, saved, relayOrigin)) throw new IllegalArgumentException(getString(R.string.ui_this_relay_is_not_paired_with_this));
             JSONObject nextSettings = new JSONObject(saved.toString());
             String payer = operatorInfo().optString("payer");
             String legacy = RelayIdentity.legacyPayer(saved, new WalletCatalog(this).lastOperator(), payer);
@@ -764,8 +763,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             startForegroundService(i);
             starting = true;
             ui.postDelayed(() -> { if (runChange == change) { starting = false; scheduleStatus(); } }, 3500);
-            uiState.setStatusHeadline("Starting…");
-            uiState.setStatusSubtitle("Connecting to mainnet.");
+            uiState.setStatusHeadline(getString(R.string.ui_starting));
+            uiState.setStatusSubtitle(getString(R.string.ui_connecting_to_mainnet));
             uiState.setTransitioning(true);
             uiState.setStartEnabled(false);
         } catch (Exception e) {
@@ -784,28 +783,28 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void copyActivePayer() {
         if (!uiState.getStopEnabled()) {
-            note("Start Kora on the intended network before copying a verified fee-payer address.");
+            note(getString(R.string.ui_start_kora_on_the_intended_network_before));
             return;
         }
         String token = secret;
         io.execute(() -> {
             try {
                 String active = Rpc.call("getPayerSigner", token, 2500).getString("signer_address");
-                if (!active.equals(operatorInfo().optString("payer"))) throw new IOException("Fee payer changed");
-                ui.post(() -> { if (uiState.getStopEnabled()) copy("Fee payer", active); });
+                if (!active.equals(operatorInfo().optString("payer"))) throw new IOException(getString(R.string.ui_fee_payer_changed));
+                ui.post(() -> { if (uiState.getStopEnabled()) copy(getString(R.string.ui_fee_payer), active); });
             } catch (Exception e) {
-                ui.post(() -> note("Could not verify the active fee payer."));
+                ui.post(() -> note(getString(R.string.ui_could_not_verify_the_active_fee_payer)));
             }
         });
     }
 
     private void copy(String label, String value) {
         if (value == null || value.isEmpty()) {
-            note("Start Kora first.");
+            note(getString(R.string.ui_start_kora_first));
             return;
         }
         getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText(label, value));
-        note("Copied " + label.toLowerCase(Locale.ROOT) + ".");
+        note(getString(R.string.ui_copied_2) + label.toLowerCase(Locale.ROOT) + ".");
     }
 
     private void balance() {
@@ -890,7 +889,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         syncEarnings(endpoint, pub);
 
         io.execute(() -> {
-            String sol = "Unavailable", held = "Unavailable";
+            String sol = getString(R.string.ui_unavailable), held = getString(R.string.ui_unavailable);
             Boolean listed = null;
             String verifiedUrl = "";
 
@@ -1014,23 +1013,23 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void checkDevice() {
         String endpoint = uiState.getRpcInput().trim();
-        uiState.setDiagDevice(new DiagResult(DiagStatus.Running, "Checking mainnet and wallet signer…", -1L));
+        uiState.setDiagDevice(new DiagResult(DiagStatus.Running, getString(R.string.ui_checking_mainnet_and_wallet_signer), -1L));
         io.execute(() -> {
             long t0 = SystemClock.elapsedRealtime();
-            String stage = "mainnet connection";
+            String stage = getString(R.string.ui_mainnet_connection);
             boolean ok = false;
             String result;
             try {
                 long slot = Chain.checkMainnetFresh(endpoint);
-                stage = "device signer";
+                stage = getString(R.string.ui_device_signer);
                 OperatorKey key = new OperatorKey(MainActivity.this, OperatorKey.MAINNET);
                 byte[] challenge = "NeiroPay device readiness check".getBytes(StandardCharsets.UTF_8);
                 byte[] signature = key.sign(challenge);
-                if (!org.bouncycastle.math.ec.rfc8032.Ed25519.verify(signature, 0, key.address, 0, challenge, 0, challenge.length)) throw new IOException("Device signature did not verify");
+                if (!org.bouncycastle.math.ec.rfc8032.Ed25519.verify(signature, 0, key.address, 0, challenge, 0, challenge.length)) throw new IOException(getString(R.string.ui_device_signature_did_not_verify));
                 ok = true;
-                result = "Mainnet slot " + slot + " · NEIRO verified · Ed25519 signer OK";
+                result = getString(R.string.ui_mainnet_slot) + slot + getString(R.string.ui_neiro_verified_ed25519_signer_ok);
             } catch (Exception e) {
-                result = "Failed at " + stage + " · " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
+                result = getString(R.string.ui_failed_at) + stage + " · " + (e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName());
             }
             long ms = SystemClock.elapsedRealtime() - t0;
             final boolean passed = ok;
@@ -1041,23 +1040,25 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void verifyMainnet() {
         String endpoint = uiState.getRpcInput().trim();
-        uiState.setVerifyMainnetResult(new DiagResult(DiagStatus.Running, "Checking mainnet and NEIRO mint…", -1L));
+        if (uiState.getVerifyMainnetResult().getStatus() == DiagStatus.Running) return;
+        final DiagResult pending = new DiagResult(DiagStatus.Running, getString(R.string.ui_checking_solana_mainnet), -1L);
+        uiState.setVerifyMainnetResult(pending);
         io.execute(() -> {
             long t0 = SystemClock.elapsedRealtime();
             boolean ok = false;
             String value;
             try {
-                long slot = Chain.checkMainnetFresh(endpoint);
+                Chain.checkMainnetFresh(endpoint);
                 ok = true;
-                value = "Mainnet verified · NEIRO mint (6 dec) · slot " + slot;
+                value = getString(R.string.ui_solana_mainnet_and_neiro_verified);
             } catch (Exception e) {
-                value = e instanceof IllegalArgumentException ? e.getMessage() : "Unable to verify mainnet. Check your RPC and connection.";
+                value = e instanceof IllegalArgumentException ? e.getMessage() : getString(R.string.ui_couldn_t_reach_solana_check_your_connection);
             }
             long ms = SystemClock.elapsedRealtime() - t0;
             final boolean passed = ok;
             final String result = value;
             ui.post(() -> {
-                if (isDestroyed() || !endpoint.equals(uiState.getRpcInput().trim())) return;
+                if (isDestroyed() || uiState.getVerifyMainnetResult() != pending || !endpoint.equals(uiState.getRpcInput().trim())) return;
                 String detail = result;
                 if (passed && !endpoint.equals(savedRpc())) {
                     try {
@@ -1067,10 +1068,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         saved = next;
                         uiState.setSavedRpcUrl(endpoint);
                         refreshSoon();
-                        detail = "Mainnet verified. Provider saved.";
+                        detail = getString(R.string.ui_connected_to_solana_mainnet);
                         applySavedChange("RPC");
                     } catch (Exception failure) {
-                        uiState.setVerifyMainnetResult(new DiagResult(DiagStatus.Fail, "Could not save your RPC. Try again.", ms));
+                        uiState.setVerifyMainnetResult(new DiagResult(DiagStatus.Fail, getString(R.string.ui_could_not_save_your_rpc_try_again), ms));
                         return;
                     }
                 }
@@ -1087,7 +1088,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private void reloadOperatorPriceFeed() {
         if (!servicePresent()) return;
         try { startService(new Intent(this, OperatorService.class).setAction(OperatorService.CHANGE_PRICE_FEED)); }
-        catch (IllegalStateException unavailable) { note("Settings saved. Restart Kora to apply them."); }
+        catch (IllegalStateException unavailable) { note(getString(R.string.ui_settings_saved_restart_kora_to_apply_them)); }
     }
 
     private void changeJupiterKey(boolean delete) {
@@ -1099,12 +1100,12 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             uiState.setFeedKey("");
             uiState.setDiagPrice(new DiagResult());
             uiState.setKeyResult(new DiagResult(DiagStatus.Pass,
-                delete ? "Jupiter key deleted." : "Jupiter key saved on this device.", -1L));
+                delete ? getString(R.string.ui_jupiter_key_deleted_2) : getString(R.string.ui_jupiter_key_saved_on_this_device), -1L));
             if (PriceFeed.JUPITER.equals(previous.provider)) reloadOperatorPriceFeed();
         } catch (IllegalArgumentException invalid) {
-            uiState.setKeyResult(new DiagResult(DiagStatus.Fail, "Enter a valid Jupiter API key.", -1L));
+            uiState.setKeyResult(new DiagResult(DiagStatus.Fail, getString(R.string.ui_enter_a_valid_jupiter_api_key), -1L));
         } catch (Exception failure) {
-            uiState.setKeyResult(new DiagResult(DiagStatus.Fail, "Could not update the Jupiter key.", -1L));
+            uiState.setKeyResult(new DiagResult(DiagStatus.Fail, getString(R.string.ui_could_not_update_the_jupiter_key), -1L));
         }
     }
 
@@ -1121,14 +1122,14 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             uiState.setDiagPrice(new DiagResult());
             reloadOperatorPriceFeed();
         } catch (Exception failure) {
-            uiState.setDiagPrice(new DiagResult(DiagStatus.Fail, "Could not switch the price feed.", -1L));
+            uiState.setDiagPrice(new DiagResult(DiagStatus.Fail, getString(R.string.ui_could_not_switch_the_price_feed), -1L));
         }
     }
 
     private String priceError(Exception failure, String fallback) {
         String message = failure.getMessage();
-        if ("Jupiter rejected this API key.".equals(message) ||
-            "Price feed rate limit reached. Try again shortly.".equals(message)) return message;
+        if ("Jupiter rejected this API key.".equals(message)) return getString(R.string.ui_jupiter_rejected_this_api_key);
+        if ("Price feed rate limit reached. Try again shortly.".equals(message)) return getString(R.string.ui_price_feed_rate_limit_reached_try_again);
         return fallback;
     }
 
@@ -1140,19 +1141,19 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             String key = typed ? uiState.getFeedKey() : PriceFeedSettings.load(this).jupiterKey;
             candidate = new PriceFeed(PriceFeed.JUPITER, key);
         } catch (Exception failure) {
-            uiState.setKeyResult(new DiagResult(DiagStatus.Fail, "Enter your Jupiter API key.", -1L));
+            uiState.setKeyResult(new DiagResult(DiagStatus.Fail, getString(R.string.ui_enter_your_jupiter_api_key), -1L));
             return;
         }
-        final DiagResult pending = new DiagResult(DiagStatus.Running, "Checking with Jupiter…", -1L);
+        final DiagResult pending = new DiagResult(DiagStatus.Running, getString(R.string.ui_checking_with_jupiter), -1L);
         uiState.setKeyResult(pending);
         io.execute(() -> {
             DiagResult result;
             try {
                 candidate.verifyJupiterKey();
-                result = new DiagResult(DiagStatus.Pass, typed ? "Jupiter accepted this key."
-                    : "Jupiter accepted your saved key.", -1L);
+                result = new DiagResult(DiagStatus.Pass, typed ? getString(R.string.ui_jupiter_accepted_this_key)
+                    : getString(R.string.ui_jupiter_accepted_your_saved_key), -1L);
             } catch (Exception failure) {
-                result = new DiagResult(DiagStatus.Fail, priceError(failure, "Could not verify the key. Check your connection and try again."), -1L);
+                result = new DiagResult(DiagStatus.Fail, priceError(failure, getString(R.string.ui_could_not_verify_the_key_check_your)), -1L);
             }
             final DiagResult verified = result;
             ui.post(() -> {
@@ -1168,10 +1169,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             PriceFeedSettings saved = PriceFeedSettings.load(this);
             feed = activateJupiter ? new PriceFeed(PriceFeed.JUPITER, saved.jupiterKey) : saved.activeFeed();
         } catch (Exception failure) {
-            uiState.setDiagPrice(new DiagResult(DiagStatus.Fail, "Could not load the saved price feed or key.", -1L));
+            uiState.setDiagPrice(new DiagResult(DiagStatus.Fail, getString(R.string.ui_could_not_load_the_saved_price_feed), -1L));
             return;
         }
-        uiState.setDiagPrice(new DiagResult(DiagStatus.Running, "Checking the NEIRO price…", -1L));
+        uiState.setDiagPrice(new DiagResult(DiagStatus.Running, getString(R.string.ui_checking_the_neiro_price), -1L));
         io.execute(() -> {
             long t0 = SystemClock.elapsedRealtime();
             try {
@@ -1182,20 +1183,20 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         try {
                             PriceFeedSettings latest = PriceFeedSettings.load(this);
                             if (!latest.jupiterKey.equals(feed.apiKey))
-                                throw new IllegalStateException("The saved key changed.");
+                                throw new IllegalStateException(getString(R.string.ui_the_saved_key_changed));
                             PriceFeedSettings next = latest.select(PriceFeed.JUPITER);
                             next.save(this);
                             showPriceSettings(next);
                             reloadOperatorPriceFeed();
                         } catch (Exception failure) {
-                            uiState.setDiagPrice(new DiagResult(DiagStatus.Fail, "Could not switch to Jupiter. Try again.", -1L));
+                            uiState.setDiagPrice(new DiagResult(DiagStatus.Fail, getString(R.string.ui_could_not_switch_to_jupiter_try_again), -1L));
                             return;
                         }
                     }
                     uiState.setDiagPrice(new DiagResult(DiagStatus.Pass, quote, SystemClock.elapsedRealtime() - t0));
                 });
             } catch (Exception failure) {
-                String message = priceError(failure, "Could not verify the price. Check your connection and provider settings.");
+                String message = priceError(failure, getString(R.string.ui_could_not_verify_the_price_check_your));
                 ui.post(() -> {
                     if (!isDestroyed()) uiState.setDiagPrice(new DiagResult(DiagStatus.Fail, message, SystemClock.elapsedRealtime() - t0));
                 });
@@ -1205,11 +1206,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void quote() {
         if (!wasRunning) {
-            note("Start Kora before requesting a quote.");
+            note(getString(R.string.ui_start_kora_before_requesting_a_quote));
             return;
         }
         String token = secret;
-        uiState.setDiagQuote(new DiagResult(DiagStatus.Running, "Simulating NEIRO fee quote…", -1L));
+        uiState.setDiagQuote(new DiagResult(DiagStatus.Running, getString(R.string.ui_simulating_neiro_fee_quote), -1L));
         io.execute(() -> {
             long t0 = SystemClock.elapsedRealtime();
             boolean ok = false;
@@ -1241,20 +1242,20 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 if (res.has("error")) {
                     String reason = res.getJSONObject("error").optString("message").toLowerCase(Locale.ROOT);
                     if (reason.contains("accountnotfound") || reason.contains("insufficient") || reason.contains("no record of a prior credit")) {
-                        throw new IOException("Mainnet simulation needs a funded fee payer.");
+                        throw new IOException(getString(R.string.ui_mainnet_simulation_needs_a_funded_fee_payer));
                     }
                     if (reason.contains("rate limit") || reason.contains("429")) {
-                        throw new IOException("Pricing or RPC rate limit. Retry shortly.");
+                        throw new IOException(getString(R.string.ui_pricing_or_rpc_rate_limit_retry_shortly));
                     }
-                    throw new IOException("Kora could not price the sample. Check funding, pricing and RPC.");
+                    throw new IOException(getString(R.string.ui_kora_could_not_price_the_sample_check));
                 }
                 JSONObject q = res.getJSONObject("result");
-                if (!payer.equals(q.getString("signer_pubkey"))) throw new IOException("Fee payer changed");
+                if (!payer.equals(q.getString("signer_pubkey"))) throw new IOException(getString(R.string.ui_fee_payer_changed));
                 ok = true;
                 value = new BigDecimal(q.getString("fee_in_token")).movePointLeft(6).stripTrailingZeros().toPlainString()
                     + " NEIRO · " + q.getLong("fee_in_lamports") + " lamports (read-only)";
             } catch (Exception e) {
-                value = "Quote unavailable · " + (e instanceof IOException ? e.getMessage() : "check the node and retry");
+                value = getString(R.string.ui_quote_unavailable) + (e instanceof IOException ? e.getMessage() : getString(R.string.ui_check_the_node_and_retry));
             }
             long ms = SystemClock.elapsedRealtime() - t0;
             final boolean passed = ok;
@@ -1266,7 +1267,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private void checkRpc() {
         if (verifying) return;
         verifying = true;
-        uiState.setDiagRpc(new DiagResult(DiagStatus.Running, "Requesting blockhash through Kora…", -1L));
+        uiState.setDiagRpc(new DiagResult(DiagStatus.Running, getString(R.string.ui_requesting_blockhash_through_kora), -1L));
         String token = secret;
         io.execute(() -> {
             long t0 = SystemClock.elapsedRealtime();
@@ -1276,7 +1277,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 result = "Blockhash " + Rpc.call("getBlockhash", token, 15000).getString("blockhash");
                 ok = true;
             } catch (Exception e) {
-                result = "RPC check failed · " + e.getMessage();
+                result = getString(R.string.ui_rpc_check_failed) + e.getMessage();
             }
             long ms = SystemClock.elapsedRealtime() - t0;
             final boolean passed = ok;
@@ -1346,37 +1347,37 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         && System.currentTimeMillis() - receipts.getLong("finalizedAt", 0) < 30000;
 
                     uiState.setShowReceiptButton(pending || !last.isEmpty());
-                    uiState.setReceiptButtonLabel(pending ? "Pending" : "Receipt");
+                    uiState.setReceiptButtonLabel(pending ? getString(R.string.ui_pending) : getString(R.string.ui_receipt));
 
                     boolean showUrl = !url.isEmpty() && ((ok && listed) || url.equals(publishedUrl));
                     boolean startupFailed = f.startsWith("Startup failed");
 
-                    String headline = stopping ? "Stopping…"
-                        : !ok ? (waiting ? "Starting…" : startupFailed ? "Unable to start" : showUrl ? "Offline" : "Stopped")
-                        : upgrade ? "Update relay"
-                        : link.equals("Verify relay") ? "Relay needs setup"
-                        : listed ? (connected ? "Running" : link.equals("Reconnecting") ? "Reconnecting…" : "Connecting…")
-                        : pending ? "Submitted"
-                        : joined ? "Listed"
-                        : needsSol ? "Needs SOL"
-                        : repair ? "Setup needed"
-                        : ready ? "Setup needed"
-                        : "Checking…";
+                    String headline = stopping ? getString(R.string.ui_stopping)
+                        : !ok ? (waiting ? getString(R.string.ui_starting) : startupFailed ? getString(R.string.ui_unable_to_start) : showUrl ? getString(R.string.ui_offline) : getString(R.string.ui_stopped))
+                        : upgrade ? getString(R.string.ui_update_relay)
+                        : link.equals("Verify relay") ? getString(R.string.ui_relay_needs_setup)
+                        : listed ? (connected ? getString(R.string.ui_running) : link.equals("Reconnecting") ? getString(R.string.ui_reconnecting) : getString(R.string.ui_connecting))
+                        : pending ? getString(R.string.ui_submitted)
+                        : joined ? getString(R.string.ui_listed)
+                        : needsSol ? getString(R.string.ui_add_sol)
+                        : repair ? getString(R.string.ui_receive_neiro)
+                        : ready ? getString(R.string.ui_review_listing)
+                        : getString(R.string.ui_checking);
 
-                    String hint = stopping ? "Disconnecting."
-                        : !ok ? (waiting ? "Connecting to mainnet." : startupFailed ? f : showUrl ? "Start to serve payments." : "Start to go online.")
+                    String hint = stopping ? getString(R.string.ui_disconnecting)
+                        : !ok ? (waiting ? getString(R.string.ui_connecting_to_mainnet) : startupFailed ? f.replace("Startup failed · ", "") : showUrl ? getString(R.string.ui_start_to_serve_payments) : getString(R.string.ui_press_power_to_check_your_wallet_and))
                         : upgrade ? member.substring("Upgrade relay · ".length())
-                        : link.equals("Verify relay") ? "Kora is running locally. Verify or upgrade this relay to connect the device."
-                        : listed ? (connected ? "Accepting payments." : "Connecting operator URL.")
-                        : pending ? "Check receipt for confirmation."
-                        : joined ? "Checking operator listing."
+                        : link.equals("Verify relay") ? getString(R.string.ui_kora_is_running_locally_verify_or_upgrade)
+                        : listed ? (connected ? getString(R.string.ui_accepting_payments) : getString(R.string.ui_connecting_operator_url))
+                        : pending ? getString(R.string.ui_check_receipt_for_confirmation)
+                        : joined ? getString(R.string.ui_checking_operator_listing)
                         : needsSol ? member.replace("Fund SOL · ", "")
-                        : repair ? "Create your NEIRO fee account."
-                        : ready ? "Review rent and network fee to join."
-                        : "Checking mainnet listing.";
+                        : repair ? getString(R.string.ui_set_up_this_wallet_to_collect_neiro)
+                        : ready ? getString(R.string.ui_check_your_public_address_pricing_and_sol)
+                        : getString(R.string.ui_checking_mainnet_listing);
 
                     if (ok) starting = false;
-                    else if (starting && !startupFailed) headline = "Starting…";
+                    else if (starting && !startupFailed) headline = getString(R.string.ui_starting);
 
                     uiState.setStatusHeadline(headline);
                     uiState.setStatusSubtitle(hint);
@@ -1386,24 +1387,23 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
                     uiState.setListingUrl(url);
                     uiState.setShowListingUrl(showUrl);
-                    uiState.setListingStatusText(publishedUrl == null && !url.isEmpty() ? "Checking listing…" : "Not listed yet");
+                    uiState.setListingStatusText(publishedUrl == null && !url.isEmpty() ? getString(R.string.ui_checking_listing) : getString(R.string.ui_not_listed_yet));
                     uiState.setListingBadge(showUrl ? "Listed" : pending ? "Pending" : (publishedUrl == null && !url.isEmpty()) ? "Checking" : "Not listed");
 
                     String payer = info.optString("payer");
                     uiState.setPayerAddress(payer);
+                    uiState.setManualSelection(info.optBoolean("manualSelection"));
                     uiState.setStorageProtection(info.optString("storage"));
-                    uiState.setWalletCreated(!payer.isEmpty());
 
                     watchBalance(payer, savedRpc());
                     if (info.has("payer") && balanceRefreshRequested) readBalance(false);
 
-                    setupNeedsSol = needsSol;
                     uiState.setSetupActionNeedsSol(needsSol);
                     boolean showSetup = ok && !pending && !joined && (needsSol || ready);
                     uiState.setRelayNeedsSetup(ok && (upgrade || link.equals("Verify relay")));
                     if (upgrade && !uiState.getApprovedRelay().isEmpty() && url.startsWith(uiState.getApprovedRelay() + "/"))
                         uiState.setLegacyPersonalOrigin(uiState.getApprovedRelay());
-                    uiState.setSetupActionLabel(uiState.getRelayNeedsSetup() ? "Relay settings" : showSetup ? (needsSol ? "Fund SOL" : repair ? "Set up NEIRO" : "Finish setup") : "");
+                    uiState.setSetupActionLabel(uiState.getRelayNeedsSetup() ? getString(R.string.ui_relay_settings) : showSetup ? (needsSol ? getString(R.string.ui_fund_sol) : repair ? getString(R.string.ui_review_setup) : getString(R.string.ui_review_costs)) : "");
 
                     if (resumed && ok && ready && !pending && !joined && autoSetup && !isFinishing()) {
                         autoSetup = false;
@@ -1463,4 +1463,12 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         super.onDestroy();
         io.shutdown();
     }
+    private static long positiveUnits(String input, int decimals, String error) {
+        try {
+            long raw = new BigDecimal(input.trim()).movePointRight(decimals).longValueExact();
+            if (raw > 0) return raw;
+        } catch (ArithmeticException | NumberFormatException ignored) {}
+        throw new IllegalArgumentException(error);
+    }
+
 }

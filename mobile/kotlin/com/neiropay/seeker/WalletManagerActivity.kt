@@ -15,6 +15,9 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -44,35 +47,36 @@ class WalletManagerActivity : ComponentActivity() {
     private var message by mutableStateOf("")
     private var busy by mutableStateOf(false)
     private var revealed by mutableStateOf("")
-    private var backupBytes: ByteArray? = null // Encrypted document only.
+    private var pendingExport: Pair<String, ByteArray>? = null // Address and encrypted document only.
     private var restoreBytes: ByteArray? = null
     private var prompt: CancellationSignal? = null
     private var loaded by mutableStateOf(false)
 
     private val createDocument = registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
-        val bytes = backupBytes
-        backupBytes = null
-        if (uri == null) { message = "Backup canceled."; return@registerForActivityResult }
-        if (bytes == null) { message = "Open the wallet and export again."; return@registerForActivityResult }
+        val export = pendingExport
+        pendingExport = null
+        if (uri == null) { message = getString(R.string.ui_backup_canceled); return@registerForActivityResult }
+        if (export == null) { message = getString(R.string.ui_open_the_wallet_and_export_again); return@registerForActivityResult }
         task {
             withContext(Dispatchers.IO) {
-                val out = contentResolver.openOutputStream(uri, "wt") ?: throw IOException("Could not open backup file")
-                out.use { it.write(bytes) }
+                val out = contentResolver.openOutputStream(uri, "wt") ?: throw IOException(getString(R.string.ui_could_not_open_backup_file))
+                out.use { it.write(export.second) }
+                exportHistory().edit().putBoolean(export.first, true).apply()
             }
-            message = "Encrypted backup saved."
+            message = getString(R.string.ui_encrypted_backup_saved)
         }
     }
     private val openDocument = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) task {
             restoreBytes = withContext(Dispatchers.IO) {
-                val input = contentResolver.openInputStream(uri) ?: throw IOException("Could not read backup")
+                val input = contentResolver.openInputStream(uri) ?: throw IOException(getString(R.string.ui_could_not_read_backup))
                 input.use { stream ->
                     val result = java.io.ByteArrayOutputStream()
                     val buffer = ByteArray(4096)
                     while (true) {
                         val count = stream.read(buffer)
                         if (count < 0) break
-                        require(result.size() + count <= WalletBackup.MAX_FILE) { "Choose an NPN wallet backup." }
+                        require(result.size() + count <= WalletBackup.MAX_FILE) { getString(R.string.ui_choose_an_npn_wallet_backup) }
                         result.write(buffer, 0, count)
                     }
                     result.toByteArray()
@@ -102,9 +106,9 @@ class WalletManagerActivity : ComponentActivity() {
         lifecycleScope.launch {
             try { block() }
             catch (e: CancellationException) { throw e }
-            catch (_: AEADBadTagException) { message = "Incorrect passphrase or damaged backup." }
-            catch (_: org.json.JSONException) { message = "Could not read the wallet data." }
-            catch (e: Exception) { message = e.localizedMessage ?: "Wallet operation failed." }
+            catch (_: AEADBadTagException) { message = getString(R.string.ui_incorrect_passphrase_or_damaged_backup) }
+            catch (_: org.json.JSONException) { message = getString(R.string.ui_could_not_read_the_wallet_data) }
+            catch (e: Exception) { message = e.localizedMessage ?: getString(R.string.ui_wallet_operation_failed) }
             finally { busy = false }
         }
     }
@@ -159,13 +163,13 @@ class WalletManagerActivity : ComponentActivity() {
     @Composable private fun Content() {
         BackHandler(enabled = busy || form != Form.List) { goBack() }
         val title = when (form) {
-            Form.List -> "Operator wallets"
-            Form.Create -> "Create wallet"
-            Form.Switch -> "Switch wallet"
-            Form.Backup -> "Export wallet"
-            Form.Restore, Form.RestoreChoice, Form.ImportWords -> "Restore wallet"
-            Form.Words -> "Recovery phrase"
-            Form.Privy -> "Connect Privy"
+            Form.List -> getString(R.string.ui_operator_wallets)
+            Form.Create -> getString(R.string.ui_create_wallet)
+            Form.Switch -> getString(R.string.ui_switch_wallet)
+            Form.Backup -> getString(R.string.ui_export_wallet)
+            Form.Restore, Form.RestoreChoice, Form.ImportWords -> getString(R.string.ui_restore_wallet)
+            Form.Words -> getString(R.string.ui_recovery_phrase)
+            Form.Privy -> getString(R.string.ui_connect_privy)
             Form.Cloud -> "Google Cloud KMS"
         }
         val notifications = remember { SnackbarHostState() }
@@ -174,13 +178,17 @@ class WalletManagerActivity : ComponentActivity() {
         }
         Scaffold(snackbarHost = { SnackbarHost(notifications) }, topBar = {
             TopAppBar(title = { Text(title) }, navigationIcon = {
-                IconButton(onClick = ::goBack, enabled = !busy) { Icon(painterResource(R.drawable.ms_arrow_back), "Back") }
+                IconButton(onClick = ::goBack, enabled = !busy) { Icon(painterResource(R.drawable.ms_arrow_back), getString(R.string.ui_back)) }
             })
         }) { padding ->
-            Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(rememberScrollState()).padding(16.dp),
+            val scroll = rememberScrollState()
+            LaunchedEffect(form, message) {
+                if (form != Form.List || message.isBlank()) scroll.scrollTo(0)
+            }
+            Column(Modifier.fillMaxSize().padding(padding).imePadding().verticalScroll(scroll).padding(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 if (busy) LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                if (form != Form.List && message.isNotEmpty()) Text(message, style = MaterialTheme.typography.bodyMedium)
+                if (form != Form.List && message.isNotEmpty()) Text(message, Modifier.semantics { liveRegion = LiveRegionMode.Polite }, style = MaterialTheme.typography.bodyMedium)
                 when (form) {
                     Form.List -> if (loaded) WalletList(wallets, busy, onAction = { wallet, action ->
                         target = wallet
@@ -188,7 +196,7 @@ class WalletManagerActivity : ComponentActivity() {
                         when (action) {
                             WalletAction.Select -> form = Form.Switch
                             WalletAction.Export -> form = Form.Backup
-                            WalletAction.Phrase -> authorize("Show recovery phrase", approved = {
+                            WalletAction.Phrase -> authorize(getString(R.string.ui_show_recovery_phrase), approved = {
                                 task {
                                     val phrase = withContext(Dispatchers.IO) { catalog.recoveryPhrase(wallet.address) }
                                     if (lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) {
@@ -198,7 +206,7 @@ class WalletManagerActivity : ComponentActivity() {
                             })
                             WalletAction.Restore -> task {
                                 withContext(Dispatchers.IO) { catalog.restoreToList(wallet.address) }
-                                refresh(); setResult(RESULT_OK); message = "Restored to wallet list."
+                                refresh(); setResult(RESULT_OK); message = getString(R.string.ui_restored_to_wallet_list)
                             }
                             else -> dialog = action
                         }
@@ -208,11 +216,11 @@ class WalletManagerActivity : ComponentActivity() {
                         onCloud = { message = ""; form = Form.Cloud })
                     Form.Create, Form.Restore -> key(form) {
                         val restore = form == Form.Restore
-                        var name by remember { mutableStateOf("Wallet ${wallets.size + 1}") }
+                        var name by remember { mutableStateOf(getString(R.string.ui_wallet_2, wallets.size + 1)) }
                         var pass by remember { mutableStateOf("") }
-                        OutlinedTextField(name, { if (it.length <= 48) name = it }, label = { Text("Wallet name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                        if (restore) PasswordField("Backup passphrase", pass) { pass = it }
-                        else Text("Android Keystore protects your wallet. Back it up with 12 recovery words or an encrypted file.")
+                        OutlinedTextField(name, { if (it.length <= 48) name = it }, shape = MaterialTheme.shapes.medium, label = { Text(getString(R.string.ui_wallet_name)) }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                        if (restore) PasswordField(getString(R.string.ui_backup_passphrase), pass) { pass = it }
+                        else Text(getString(R.string.ui_android_keystore_protects_your_wallet_back_it))
                         Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && name.isNotBlank() && (!restore || pass.isNotEmpty()), onClick = {
                             val titleText = name.trim()
                             if (restore) {
@@ -222,73 +230,73 @@ class WalletManagerActivity : ComponentActivity() {
                                     try { withContext(Dispatchers.IO) { catalog.restore(titleText, file, password) } }
                                     finally { password.fill('\u0000') }
                                     restoreBytes = null; refresh(); form = Form.List; setResult(RESULT_OK)
-                                    message = "Wallet restored."
+                                    message = getString(R.string.ui_wallet_restored)
                                 }
                             } else task {
                                 withContext(Dispatchers.IO) { catalog.create(titleText) }
                                 refresh(); form = Form.List; setResult(RESULT_OK)
-                                message = "Wallet created. Open its menu to back it up."
+                                message = getString(R.string.ui_wallet_created_open_its_menu_to_back)
                             }
-                        }) { Text(if (restore) "Restore wallet" else "Create wallet") }
+                        }) { Text(if (restore) getString(R.string.ui_restore_wallet) else getString(R.string.ui_create_wallet)) }
                     }
                     Form.Words -> {
                         LaunchedEffect(Unit) { kotlinx.coroutines.delay(60_000); if (form == Form.Words) goBack() }
-                        Text("Write these words down in order. Anyone with them can spend this wallet’s funds.")
+                        Text(getString(R.string.ui_write_these_words_down_in_order_anyone))
                         Text(revealed, style = MaterialTheme.typography.titleMedium)
-                        Button(onClick = ::goBack) { Text("Done") }
+                        Button(onClick = ::goBack) { Text(getString(R.string.ui_done)) }
                     }
                     Form.RestoreChoice -> {
-                        Button(onClick = { openDocument.launch(arrayOf("*/*")) }) { Text("Open encrypted backup") }
-                        OutlinedButton(onClick = { form = Form.ImportWords }) { Text("Enter recovery phrase") }
+                        Button(onClick = { openDocument.launch(arrayOf("*/*")) }) { Text(getString(R.string.ui_open_encrypted_backup)) }
+                        OutlinedButton(onClick = { form = Form.ImportWords }) { Text(getString(R.string.ui_enter_recovery_phrase)) }
                     }
                     Form.ImportWords -> {
                         var words by remember { mutableStateOf("") }
-                        var name by remember { mutableStateOf("Wallet ${wallets.size + 1}") }
-                        OutlinedTextField(name, { if (it.length <= 48) name = it }, label = { Text("Wallet name") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
-                        PasswordField("12 or 24 recovery words", words) { words = it }
-                        Button(enabled = !busy && words.isNotBlank() && name.isNotBlank(), onClick = {
+                        var name by remember { mutableStateOf(getString(R.string.ui_wallet_2, wallets.size + 1)) }
+                        OutlinedTextField(name, { if (it.length <= 48) name = it }, shape = MaterialTheme.shapes.medium, label = { Text(getString(R.string.ui_wallet_name)) }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                        PasswordField(getString(R.string.ui_12_or_24_recovery_words), words) { words = it }
+                        Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && words.isNotBlank() && name.isNotBlank(), onClick = {
                             val bytes = words.trim().toByteArray(); words = ""
                             task {
                                 try { withContext(Dispatchers.IO) { catalog.restorePhrase(name,bytes) } }
                                 finally { bytes.fill(0) }
-                                refresh(); form = Form.List; setResult(RESULT_OK); message = "Wallet restored."
+                                refresh(); form = Form.List; setResult(RESULT_OK); message = getString(R.string.ui_wallet_restored)
                             }
-                        }) { Text("Restore wallet") }
+                        }) { Text(getString(R.string.ui_restore_wallet)) }
                     }
                     Form.Privy -> PrivyForm()
                     Form.Cloud -> CloudForm()
                     Form.Switch -> target?.let { wallet ->
                         Text(wallet.name, style = MaterialTheme.typography.titleMedium)
                         Text(wallet.address)
-                        Text("Kora will use this wallet the next time it starts. Funds and network listings stay with their original wallet.")
+                        Text(getString(R.string.ui_kora_will_use_this_wallet_the_next))
                         Button(modifier = Modifier.fillMaxWidth(), enabled = !busy, onClick = {
-                            authorize("Use ${wallet.name} for Kora", approved = {
+                            authorize(getString(R.string.ui_use_for_kora, wallet.name), approved = {
                                 task {
                                     withContext(Dispatchers.IO) { catalog.select(wallet.address) }
-                                    refresh(); form = Form.List; setResult(RESULT_OK); message = "Active wallet changed."
+                                    refresh(); form = Form.List; setResult(RESULT_OK); message = getString(R.string.ui_active_wallet_changed)
                                 }
                             })
-                        }) { Text("Use this wallet") }
+                        }) { Text(getString(R.string.ui_use_this_wallet)) }
                     }
                     Form.Backup -> target?.let { wallet ->
                         var pass by remember { mutableStateOf("") }
                         var confirm by remember { mutableStateOf("") }
                         Text(wallet.name, style = MaterialTheme.typography.titleMedium)
-                        Text("Choose where to save the encrypted file. Store a copy off this phone and keep the passphrase separately.")
-                        PasswordField("Backup passphrase", pass, "Use a long, unique passphrase (at least 8 characters).") { pass = it }
-                        PasswordField("Confirm passphrase", confirm) { confirm = it }
+                        Text(getString(R.string.ui_choose_where_to_save_the_encrypted_file))
+                        PasswordField(getString(R.string.ui_backup_passphrase), pass, getString(R.string.ui_use_a_long_unique_passphrase_at_least)) { pass = it }
+                        PasswordField(getString(R.string.ui_confirm_passphrase), confirm) { confirm = it }
                         Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && pass.length >= 8 && pass == confirm, onClick = {
                             val password = pass.toCharArray()
                             pass = ""; confirm = ""
-                            authorize("Export ${wallet.name}", approved = {
+                            authorize(getString(R.string.ui_export, wallet.name), approved = {
                                 task {
-                                    try { backupBytes = withContext(Dispatchers.IO) { catalog.backup(wallet.address, password) } }
+                                    try { pendingExport = wallet.address to withContext(Dispatchers.IO) { catalog.backup(wallet.address, password) } }
                                     finally { password.fill('\u0000') }
                                     form = Form.List
                                     createDocument.launch("NPN-${wallet.address.take(8)}.npn-wallet")
                                 }
                             }, canceled = { password.fill('\u0000') })
-                        }) { Text("Verify and save backup") }
+                        }) { Text(getString(R.string.ui_verify_and_save_backup)) }
                     }
                 }
             }
@@ -304,33 +312,33 @@ class WalletManagerActivity : ComponentActivity() {
         var acknowledged by remember(wallet.address, action) { mutableStateOf(false) }
         AlertDialog(onDismissRequest = { dialog = null },
             icon = { Icon(painterResource(if (delete) R.drawable.ms_warning else R.drawable.ms_account_balance_wallet), null) },
-            title = { Text(when { details -> wallet.name; delete && wallet.remote -> "Forget ${wallet.provider} connection?"; delete -> "Delete private key?"; else -> "Remove from list?" }) },
+            title = { Text(when { details -> wallet.name; delete && wallet.remote -> getString(R.string.ui_forget_connection_2, wallet.provider); delete -> getString(R.string.ui_delete_private_key); else -> getString(R.string.ui_remove_from_list_2) }) },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     if (!details) Text(wallet.name, style = MaterialTheme.typography.titleSmall)
                     SelectionContainer { Text(wallet.address, style = MaterialTheme.typography.bodySmall.mono()) }
                     Text(when {
-                        wallet.remote && details -> "${wallet.provider} holds the signing key. Reconnect through your provider."
-                        wallet.remote && delete && wallet.provider == "Google Cloud KMS" -> "The signing key stays in Google Cloud. This deletes the phone credential. Revoke its public certificate in Google IAM too."
-                        wallet.remote && delete -> "This removes the device credential. The wallet stays with ${wallet.provider}."
-                        wallet.remote -> "This connection can be restored from Removed wallets."
-                        details && wallet.recoverable -> "Android Keystore protects this wallet on your phone. Export an encrypted backup to recover it elsewhere."
-                        details -> "The private key was created inside this phone’s secure hardware. Android can sign there, but cannot read or copy the key for a backup."
-                        delete && wallet.recoverable -> "This erases the key on this device. You will need an existing backup and its passphrase to regain access."
-                        delete -> "This permanently destroys the only signing key. Any assets or permissions still controlled by this address can become inaccessible."
-                        else -> "The key stays on this phone. You can bring it back from Removed wallets."
+                        wallet.remote && details -> getString(R.string.ui_holds_the_signing_key_reconnect_through_your, wallet.provider)
+                        wallet.remote && delete && wallet.provider == "Google Cloud KMS" -> getString(R.string.ui_the_signing_key_stays_in_google_cloud)
+                        wallet.remote && delete -> getString(R.string.ui_this_removes_the_device_credential_the_wallet, wallet.provider)
+                        wallet.remote -> getString(R.string.ui_this_connection_can_be_restored_from_removed)
+                        details && wallet.recoverable -> getString(R.string.ui_android_keystore_protects_this_wallet_on_your)
+                        details -> getString(R.string.ui_the_private_key_was_created_inside_this)
+                        delete && wallet.recoverable -> getString(R.string.ui_this_erases_the_key_on_this_device)
+                        delete -> getString(R.string.ui_this_permanently_destroys_the_only_signing_key)
+                        else -> getString(R.string.ui_the_key_stays_on_this_phone_you)
                     })
                     if (delete && !wallet.remote) {
-                        Row(Modifier.fillMaxWidth().toggleable(value = acknowledged, role = Role.Checkbox,
+                        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).toggleable(value = acknowledged, role = Role.Checkbox,
                             onValueChange = { acknowledged = it }), verticalAlignment = Alignment.CenterVertically) {
                             Checkbox(checked = acknowledged, onCheckedChange = null)
-                            Text(if (wallet.recoverable) "I have a backup or no longer need this wallet." else "I have moved everything this address controls.",
+                            Text(if (wallet.recoverable) getString(R.string.ui_i_have_a_backup_or_no_longer) else getString(R.string.ui_i_have_moved_everything_this_address_controls),
                                 Modifier.padding(start = 12.dp))
                         }
                     }
                 }
             },
-            dismissButton = if (details) null else {{ TextButton(onClick = { dialog = null }) { Text("Cancel") } }},
+            dismissButton = if (details) null else {{ TextButton(onClick = { dialog = null }) { Text(getString(R.string.ui_cancel)) } }},
             confirmButton = {
                 TextButton(enabled = !busy && (!delete || acknowledged || wallet.remote), onClick = {
                     dialog = null
@@ -341,13 +349,13 @@ class WalletManagerActivity : ComponentActivity() {
                                 if (delete) catalog.deleteRemoved(wallet.address) else catalog.remove(wallet.address)
                             }
                             refresh(); setResult(RESULT_OK)
-                            message = if (delete && wallet.remote) "Remote connection forgotten." else if (delete) "Key deleted from this device." else "Wallet moved to Removed wallets."
+                            message = if (delete && wallet.remote) getString(R.string.ui_remote_connection_forgotten) else if (delete) getString(R.string.ui_key_deleted_from_this_device) else getString(R.string.ui_wallet_moved_to_removed_wallets)
                         }
                     }
-                    if (delete) authorize("Permanently delete ${wallet.name}", approved = applyChange) else applyChange()
+                    if (delete) authorize(getString(R.string.ui_permanently_delete, wallet.name), approved = applyChange) else applyChange()
                 }) {
-                    Text(when { details -> "Done"; delete && wallet.remote -> "Forget"; delete -> "Delete key"; else -> "Remove" },
-                        color = if (delete && acknowledged) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified)
+                    Text(when { details -> getString(R.string.ui_done); delete && wallet.remote -> getString(R.string.ui_forget); delete -> getString(R.string.ui_delete_key); else -> getString(R.string.ui_remove) },
+                        color = if (delete && !busy && (acknowledged || wallet.remote)) MaterialTheme.colorScheme.error else androidx.compose.ui.graphics.Color.Unspecified)
                 }
             })
     }
@@ -367,35 +375,35 @@ class WalletManagerActivity : ComponentActivity() {
             try {
                 startActivity(android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url)))
             } catch (_: android.content.ActivityNotFoundException) {
-                message = "Open Google Cloud Console in a browser."
+                message = getString(R.string.ui_open_google_cloud_console_in_a_browser)
             }
         }
         fun verify() {
             val email = account
             val path = version
-            authorize("Verify Google Cloud wallet", approved = {
+            authorize(getString(R.string.ui_verify_google_cloud_wallet), approved = {
                 task {
                     val address = withContext(Dispatchers.IO) { catalog.connectCloud(email,path) }
                     refresh()
                     target = wallets.first { it.address == address }
                     setResult(RESULT_OK)
                     form = if (target?.active == true) Form.List else Form.Switch
-                    message = "Google verified the signature. No SOL spent."
+                    message = getString(R.string.ui_google_verified_the_signature_no_sol_spent)
                 }
             })
         }
         if (!registering) {
-            Text("Choose your signing key", style = MaterialTheme.typography.titleLarge)
-            Text("Use an Ed25519 key in your own Google Cloud project. This phone connects directly to Google.")
+            Text(getString(R.string.ui_choose_your_signing_key), style = MaterialTheme.typography.titleLarge)
+            Text(getString(R.string.ui_use_an_ed25519_key_in_your_own))
             if (fields) {
-                listOf("Project ID", "Location", "Key ring", "Key name", "Version number").forEachIndexed { index, label ->
+                listOf(getString(R.string.ui_project_id), "Location", getString(R.string.ui_key_ring), getString(R.string.ui_key_name), getString(R.string.ui_version_number)).forEachIndexed { index, label ->
                     OutlinedTextField(parts[index], { raw ->
                         val id = raw.trim()
                         if (id.length <= 128 && id.all { it.isLetterOrDigit() || it in "_-" }) {
                             parts = parts.copyOf().also { it[index] = id }
                             message = ""
-                        } else message = "Enter the public name only."
-                    }, enabled = !busy, singleLine = true, label = { Text(label) }, modifier = wide,
+                        } else message = getString(R.string.ui_enter_the_public_name_only)
+                    }, enabled = !busy, singleLine = true, shape = MaterialTheme.shapes.medium, label = { Text(label) }, modifier = wide,
                         keyboardOptions = KeyboardOptions(keyboardType = if (index == 4) KeyboardType.Number else KeyboardType.Text))
                 }
             } else {
@@ -403,9 +411,9 @@ class WalletManagerActivity : ComponentActivity() {
                     val path = raw.trim()
                     if (path.length <= 768 && path.all { it.isLetterOrDigit() || it in "/_-:." }) {
                         version = path; message = ""
-                    } else { version = ""; message = "Paste the public key version name only." }
-                }, label = { Text("Key version name") }, modifier = wide, enabled = !busy, maxLines = 5,
-                    supportingText = { Text("Copy the resource name from the key’s Versions tab.") })
+                    } else { version = ""; message = getString(R.string.ui_paste_the_public_key_version_name_only) }
+                }, shape = MaterialTheme.shapes.medium, label = { Text(getString(R.string.ui_key_version_name)) }, modifier = wide, enabled = !busy, maxLines = 5,
+                    supportingText = { Text(getString(R.string.ui_copy_the_resource_name_from_the_key)) })
             }
             TextButton(enabled = !busy, onClick = {
                 if (fields) version = if (parts.all { it.isNotBlank() }) parts.joinToString("/") else ""
@@ -414,15 +422,15 @@ class WalletManagerActivity : ComponentActivity() {
                     parts = Array(5) { segments?.get(2*it+1) ?: "" }
                 }
                 fields = !fields; message = ""
-            }) { Text(if (fields) "Paste key version instead" else "Enter details separately") }
+            }) { Text(if (fields) getString(R.string.ui_paste_key_version_instead) else getString(R.string.ui_enter_details_separately)) }
             OutlinedTextField(account, { raw ->
                 val email = raw.trim()
                 if (email.length <= 160 && email.all { it.isLetterOrDigit() || it in "@.-" }) {
                     account = email; message = ""
-                } else { account = ""; message = "Use the service account email only." }
-            }, enabled = !busy, singleLine = true, label = { Text("Service account email") },
+                } else { account = ""; message = getString(R.string.ui_use_the_service_account_email_only) }
+            }, enabled = !busy, singleLine = true, shape = MaterialTheme.shapes.medium, label = { Text(getString(R.string.ui_service_account_email)) },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email), modifier = wide,
-                supportingText = { Text("Use a dedicated account allowed to read the public key and sign with this key only.") })
+                supportingText = { Text(getString(R.string.ui_use_a_dedicated_account_allowed_to_read)) })
             Button(modifier = wide, enabled = !busy && account.isNotBlank() &&
                 (if (fields) parts.all { it.isNotBlank() } else version.isNotBlank()), onClick = {
                 task {
@@ -432,46 +440,46 @@ class WalletManagerActivity : ComponentActivity() {
                     version = name
                     registering = true
                 }
-            }) { Text("Continue") }
+            }) { Text(getString(R.string.ui_continue)) }
             TextButton(enabled = !busy, onClick = { openGoogle("https://console.cloud.google.com/security/kms/keyrings") }) {
-                Text("Find key in Google Cloud")
+                Text(getString(R.string.ui_find_key_in_google_cloud))
             }
             return
         }
         BackHandler(enabled = !busy) { edit() }
         val ids = version.split("/")
-        Text("Link this phone", style = MaterialTheme.typography.titleLarge)
-        FilledTonalButton(enabled = !busy, onClick = { edit() }) { Text("Change key or account") }
-        Text("Key " + ids[7] + " · Version " + ids[9], style = MaterialTheme.typography.titleMedium)
+        Text(getString(R.string.ui_link_this_phone), style = MaterialTheme.typography.titleLarge)
+        FilledTonalButton(enabled = !busy, onClick = { edit() }) { Text(getString(R.string.ui_change_key_or_account)) }
+        Text(getString(R.string.ui_key) + ids[7] + getString(R.string.ui_version) + ids[9], style = MaterialTheme.typography.titleMedium)
         SelectionContainer { Text(account) }
         if (existing || file.isNotEmpty()) {
             if (file.isNotEmpty()) {
-                Text("In Google Cloud, select this service account. Choose Keys → Add key → Upload existing key.")
-                Text("Upload " + file + " from Downloads, then return here.", style = MaterialTheme.typography.bodyMedium)
+                Text(getString(R.string.ui_in_google_cloud_select_this_service_account))
+                Text(getString(R.string.ui_upload) + file + getString(R.string.ui_from_downloads_then_return_here), style = MaterialTheme.typography.bodyMedium)
                 OutlinedButton(modifier = wide, enabled = !busy, onClick = {
                     openGoogle(CloudKms.iamUrl(account,version))
-                }) { Text("Open Google Cloud") }
+                }) { Text(getString(R.string.ui_open_google_cloud)) }
             } else {
-                Text("This phone has a certificate. Verify your connection or save it again if you still need to register it.")
+                Text(getString(R.string.ui_this_phone_has_a_certificate_verify_your))
             }
-            Button(modifier = wide, enabled = !busy, onClick = { verify() }) { Text("Verify wallet") }
-            Text("Checks an off-chain signature. No SOL spent. You’ll review the address before switching.",
+            Button(modifier = wide, enabled = !busy, onClick = { verify() }) { Text(getString(R.string.ui_verify_wallet)) }
+            Text(getString(R.string.ui_checks_an_off_chain_signature_no_sol),
                 style = MaterialTheme.typography.bodySmall)
         } else {
-            Text("Save this phone’s public certificate, then register it with Google. The private credential stays in Android Keystore.")
+            Text(getString(R.string.ui_save_this_phone_s_public_certificate_then))
         }
         val save = {
-            authorize("Save public certificate", approved = {
+            authorize(getString(R.string.ui_save_public_certificate), approved = {
                 task {
                     file = withContext(Dispatchers.IO) { CloudKms.saveCertificate(applicationContext,account,version) }
                 }
             })
         }
         if (existing || file.isNotEmpty()) {
-            TextButton(enabled = !busy, onClick = save) { Text("Save public certificate again") }
+            TextButton(enabled = !busy, onClick = save) { Text(getString(R.string.ui_save_public_certificate_again)) }
         } else {
-            Button(modifier = wide, enabled = !busy, onClick = save) { Text("Save to Downloads") }
-            Text("Google must allow public key uploads for this account.", style = MaterialTheme.typography.bodySmall)
+            Button(modifier = wide, enabled = !busy, onClick = save) { Text(getString(R.string.ui_save_to_downloads)) }
+            Text(getString(R.string.ui_google_must_allow_public_key_uploads_for), style = MaterialTheme.typography.bodySmall)
         }
     }
 
@@ -480,27 +488,27 @@ class WalletManagerActivity : ComponentActivity() {
         var secret by remember { mutableStateOf("") }
         var walletId by remember { mutableStateOf("") }
         var authKey by remember { mutableStateOf("") }
-        Text("Use your own Privy operator wallet. Setup signs an off-chain check. No SOL is spent.")
-        OutlinedTextField(appId, { appId = it }, singleLine = true, label = { Text("Privy app ID") }, modifier = Modifier.fillMaxWidth())
-        PasswordField("Privy app secret",secret) { secret = it }
-        OutlinedTextField(walletId, { walletId = it }, singleLine = true, label = { Text("Privy wallet ID") },
-            supportingText = { Text("Find the ID in your Privy dashboard under Wallets.") }, modifier = Modifier.fillMaxWidth())
-        PasswordField("Authorization key (if required)",authKey) { authKey = it }
-        Button(enabled = !busy && appId.isNotBlank() && walletId.isNotBlank() && secret.isNotBlank(), onClick = {
-            authorize("Connect Privy wallet", approved = {
+        Text(getString(R.string.ui_privy_signs_a_test_message_this_costs))
+        OutlinedTextField(appId, { appId = it }, enabled = !busy, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, shape = MaterialTheme.shapes.medium, label = { Text(getString(R.string.ui_privy_app_id)) }, modifier = Modifier.fillMaxWidth())
+        PasswordField(getString(R.string.ui_privy_app_secret),secret) { secret = it }
+        OutlinedTextField(walletId, { walletId = it }, enabled = !busy, keyboardOptions = KeyboardOptions(autoCorrectEnabled = false), singleLine = true, shape = MaterialTheme.shapes.medium, label = { Text(getString(R.string.ui_privy_wallet_id)) },
+            supportingText = { Text(getString(R.string.ui_find_the_id_in_your_privy_dashboard)) }, modifier = Modifier.fillMaxWidth())
+        PasswordField(getString(R.string.ui_authorization_key_if_required),authKey) { authKey = it }
+        Button(modifier = Modifier.fillMaxWidth(), enabled = !busy && appId.isNotBlank() && walletId.isNotBlank() && secret.isNotBlank(), onClick = {
+            authorize(getString(R.string.ui_connect_privy_wallet), approved = {
                 val config = org.json.JSONObject().put("app_id",appId.trim()).put("app_secret",secret.trim())
                     .put("wallet_id",walletId.trim()).put("auth_key",authKey.trim()).toString().toByteArray()
                 task {
                     try {
-                        val address = withContext(Dispatchers.IO) { catalog.connectPrivy("Privy wallet",config) }
+                        val address = withContext(Dispatchers.IO) { catalog.connectPrivy(getString(R.string.ui_privy_wallet),config) }
                         secret = ""; authKey = ""
                         refresh(); target = wallets.first { it.address == address }; setResult(RESULT_OK)
                         form = if (target?.active == true) Form.List else Form.Switch
-                        message = "Privy signature verified."
+                        message = getString(R.string.ui_privy_signature_verified)
                     } finally { config.fill(0) }
                 }
             })
-        }) { Text("Verify and connect") }
+        }) { Text(getString(R.string.ui_verify_and_connect)) }
     }
 
     override fun onPause() {
@@ -509,9 +517,9 @@ class WalletManagerActivity : ComponentActivity() {
     }
 
     @Composable private fun PasswordField(label: String, value: String, hint: String? = null, change: (String) -> Unit) {
-        OutlinedTextField(value, change, modifier = Modifier.fillMaxWidth(), singleLine = true, label = { Text(label) },
+        OutlinedTextField(value, change, enabled = !busy, modifier = Modifier.fillMaxWidth(), singleLine = true, shape = MaterialTheme.shapes.medium, label = { Text(label) },
             supportingText = hint?.let { { Text(it) } }, visualTransformation = PasswordVisualTransformation(),
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password, autoCorrectEnabled = false))
     }
-    override fun onDestroy() { prompt?.cancel(); backupBytes = null; restoreBytes = null; super.onDestroy() }
+    override fun onDestroy() { prompt?.cancel(); pendingExport = null; restoreBytes = null; super.onDestroy() }
 }

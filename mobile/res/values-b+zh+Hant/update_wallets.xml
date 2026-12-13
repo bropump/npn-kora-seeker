@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">請直接更新，不要解除安裝 NPN，以保留錢包。請另外保存一份備份。</string>
+    <string name="up_exported">已在此裝置上匯出加密備份</string>
+    <string name="up_unknown">尚未在此裝置上確認備份</string>
+    <string name="up_bound">金鑰綁定此裝置，無法匯出</string>
+    <string name="up_remote">遠端簽署 · 請保留服務商帳戶的存取權限</string>
+    <string name="up_unavailable">無法取得錢包備份狀態</string>
+</resources>

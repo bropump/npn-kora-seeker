@@ -1,0 +1,8 @@
+<resources>
+    <string name="up_intro">Atualize sem desinstalar o NPN para manter suas carteiras. Guarde um backup separado.</string>
+    <string name="up_exported">Backup criptografado exportado neste dispositivo</string>
+    <string name="up_unknown">Nenhum backup confirmado neste dispositivo</string>
+    <string name="up_bound">Chave vinculada ao dispositivo · Não pode ser exportada</string>
+    <string name="up_remote">Assinatura remota · Mantenha o acesso ao provedor</string>
+    <string name="up_unavailable">Status do backup indisponível</string>
+</resources>

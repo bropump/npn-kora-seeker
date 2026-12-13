@@ -27,20 +27,17 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -62,7 +59,6 @@ import androidx.compose.ui.semantics.LiveRegionMode
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.Dispatchers
@@ -71,8 +67,6 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
-import java.math.BigDecimal
-import java.math.RoundingMode
 import java.util.concurrent.Executors
 
 class SwapActivity : ComponentActivity() {
@@ -105,7 +99,7 @@ class SwapActivity : ComponentActivity() {
             } else journal.getString("lastSig", "").orEmpty()
         }.getOrDefault("")
         if (pending && sig.isEmpty()) {
-            status = "The saved swap receipt is unreadable. Check this wallet’s activity before making another swap."
+            status = getString(R.string.ui_the_saved_swap_receipt_is_unreadable_check)
         }
     }
 
@@ -117,8 +111,8 @@ class SwapActivity : ComponentActivity() {
                 work()
             } catch (e: Exception) {
                 val msg = (e as? IllegalStateException)?.message
-                    ?: "Request interrupted. Check your receipt or refresh the quote."
-                { status = msg; quote = null }
+                    ?: getString(R.string.ui_request_interrupted_check_your_receipt_or_refresh)
+                ({ status = msg; quote = null })
             }
             runOnUiThread {
                 if (!isDestroyed) {
@@ -135,8 +129,8 @@ class SwapActivity : ComponentActivity() {
         busy = true
         auth = CancellationSignal()
         BiometricPrompt.Builder(this)
-            .setTitle("Approve NEIRO to SOL swap")
-            .setSubtitle("Swap " + TransferQuote.units(q.amount, 6) + " NEIRO")
+            .setTitle(getString(R.string.ui_approve_neiro_to_sol_swap))
+            .setSubtitle(getString(R.string.ui_swap_2) + TransferQuote.units(q.amount, 6) + " NEIRO")
             .setAllowedAuthenticators(Authenticators.BIOMETRIC_STRONG or Authenticators.DEVICE_CREDENTIAL)
             .build()
             .authenticate(auth!!, mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
@@ -152,7 +146,7 @@ class SwapActivity : ComponentActivity() {
                     quote = null
                     task {
                         Swap.submit(this@SwapActivity, q, journal)
-                        ({ newSubmission = true; status = "Submitted · waiting for Solana" })
+                        ({ newSubmission = true; status = getString(R.string.ui_submitted_waiting_for_solana) })
                     }
                 }
             })
@@ -177,7 +171,7 @@ class SwapActivity : ComponentActivity() {
         val ready = runCatching {
             payer = WalletCatalog(this).info().getString("payer")
             rpc = SettingsVault.load(getSharedPreferences("settings", 0)).getString("rpc")
-            status = if (journal.contains("pending")) "Checking saved swap…" else journal.getString("last", "").orEmpty()
+            status = if (journal.contains("pending")) getString(R.string.ui_checking_saved_swap) else journal.getString("last", "").orEmpty()
             syncReceipt()
         }.isSuccess
         if (ready) refreshBalance()
@@ -212,7 +206,7 @@ class SwapActivity : ComponentActivity() {
                         subscribe = true
                         val result = withContext(Dispatchers.IO) {
                             runCatching { Swap.check(rpc, journal, false) }
-                                .getOrDefault("Unable to check the swap. Receipt saved.")
+                                .getOrDefault(getString(R.string.ui_unable_to_check_the_swap_receipt_saved))
                         }
                         status = result
                         syncReceipt()
@@ -222,6 +216,13 @@ class SwapActivity : ComponentActivity() {
                 val q = quote
                 val editable = !busy && !pending
                 val avail = balance ?: 0L
+                val raw = enteredUnits(amount, 6)
+                val amountError = when {
+                    amount.isBlank() || pending -> ""
+                    raw == null -> getString(R.string.ui_enter_a_positive_amount_with_up_to_2)
+                    balance != null && raw > avail -> getString(R.string.ui_amount_exceeds_your_available_neiro)
+                    else -> ""
+                }
 
                 Scaffold(
                     modifier = Modifier
@@ -233,10 +234,10 @@ class SwapActivity : ComponentActivity() {
                             colors = TopAppBarDefaults.topAppBarColors(
                                 containerColor = MaterialTheme.colorScheme.background
                             ),
-                            title = { Text("Swap NEIRO to SOL", style = MaterialTheme.typography.titleLarge) },
+                            title = { Text(getString(R.string.ui_swap_neiro_to_sol), style = MaterialTheme.typography.titleLarge) },
                             navigationIcon = {
                                 IconButton(onClick = ::finish) {
-                                    Icon(painterResource(R.drawable.ms_arrow_back), "Back")
+                                    Icon(painterResource(R.drawable.ms_arrow_back), getString(R.string.ui_back))
                                 }
                             },
                             actions = {
@@ -269,7 +270,7 @@ class SwapActivity : ComponentActivity() {
                             ) {
                                 if (!pending) {
                                     Button(
-                                        enabled = ready && !busy && amount.isNotBlank(),
+                                        enabled = ready && !busy && amount.isNotBlank() && amountError.isEmpty(),
                                         shape = CircleShape,
                                         modifier = Modifier
                                             .fillMaxWidth()
@@ -277,14 +278,7 @@ class SwapActivity : ComponentActivity() {
                                         onClick = {
                                             if (q != null) approve(q)
                                             else {
-                                                val raw = runCatching {
-                                                    amount.trim().toBigDecimal().movePointRight(6).longValueExact()
-                                                }.getOrNull()
-                                                if (raw == null || raw <= 0) {
-                                                    status = "Enter a positive amount with up to six decimal places."
-                                                } else if (balance != null && raw > balance!!) {
-                                                    status = "Amount exceeds your available NEIRO."
-                                                } else {
+                                                if (raw != null && amountError.isEmpty()) {
                                                     task {
                                                         val next = Swap(rpc, payer, raw)
                                                         ({ quote = next; status = "" })
@@ -302,7 +296,7 @@ class SwapActivity : ComponentActivity() {
                                             Spacer(Modifier.width(10.dp))
                                         }
                                         Text(
-                                            text = if (q == null) "Review swap" else "Confirm swap",
+                                            text = if (q == null) getString(R.string.ui_review_swap) else getString(R.string.ui_confirm_swap),
                                             style = MaterialTheme.typography.titleMedium
                                         )
                                     }
@@ -320,7 +314,7 @@ class SwapActivity : ComponentActivity() {
                                             }
                                         }
                                     ) {
-                                        Text("Retry saved swap", style = MaterialTheme.typography.titleSmall)
+                                        Text(getString(R.string.ui_retry_saved_swap), style = MaterialTheme.typography.titleSmall)
                                     }
                                 }
                             }
@@ -341,7 +335,7 @@ class SwapActivity : ComponentActivity() {
                                 color = MaterialTheme.colorScheme.surfaceContainerLow
                             ) {
                                 Text(
-                                    text = "Start the operator to create its wallet first.",
+                                    text = getString(R.string.ui_start_the_operator_to_create_its_wallet),
                                     style = MaterialTheme.typography.bodyLarge,
                                     modifier = Modifier.padding(20.dp)
                                 )
@@ -366,6 +360,7 @@ class SwapActivity : ComponentActivity() {
                                     horizontalArrangement = Arrangement.SpaceBetween
                                 ) {
                                     Row(
+                                        modifier = Modifier.weight(1f),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                                     ) {
@@ -378,12 +373,12 @@ class SwapActivity : ComponentActivity() {
                                         )
                                         Column {
                                             Text(
-                                                text = "Swap NEIRO",
+                                                text = getString(R.string.ui_swap_neiro),
                                                 style = MaterialTheme.typography.titleMedium
                                             )
                                             Text(
-                                                text = balance?.let { "Available: ${TransferQuote.units(it, 6)} NEIRO" }
-                                                    ?: if (balanceChecked) "NEIRO balance unavailable" else "Checking balance…",
+                                                text = balance?.let { getString(R.string.ui_available_neiro, TransferQuote.units(it, 6)) }
+                                                    ?: if (balanceChecked) getString(R.string.ui_neiro_balance_unavailable) else getString(R.string.ui_checking_balance),
                                                 style = MaterialTheme.typography.labelMedium.tabular(),
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -395,76 +390,18 @@ class SwapActivity : ComponentActivity() {
                                     ) {
                                         Icon(
                                             painter = painterResource(R.drawable.ms_refresh),
-                                            contentDescription = "Refresh balance",
+                                            contentDescription = getString(R.string.ui_refresh_balance),
                                             tint = MaterialTheme.colorScheme.primary
                                         )
                                     }
                                 }
 
-                                OutlinedTextField(
-                                    value = amount,
-                                    onValueChange = {
-                                        amount = it
-                                        selectedPct = -1
-                                        quote = null
-                                        status = ""
-                                    },
-                                    enabled = editable,
-                                    label = { Text("Amount to swap") },
-                                    placeholder = {
-                                        Text(
-                                            "0.00",
-                                            style = MaterialTheme.typography.headlineMedium.tabular(),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                        )
-                                    },
-                                    suffix = {
-                                        Text(
-                                            text = "NEIRO",
-                                            style = MaterialTheme.typography.titleMedium,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    },
-                                    textStyle = MaterialTheme.typography.headlineMedium.tabular(),
-                                    singleLine = true,
-                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                                    modifier = Modifier.fillMaxWidth()
-                                )
-
-                                // 25% / 50% / 75% / Max FilterChips
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    listOf(25 to "25%", 50 to "50%", 75 to "75%", 100 to "Max").forEach { (pct, label) ->
-                                        FilterChip(
-                                            selected = selectedPct == pct,
-                                            enabled = editable && avail > 0L,
-                                            onClick = {
-                                                val computed = if (pct == 100) {
-                                                    TransferQuote.units(avail, 6)
-                                                } else {
-                                                    BigDecimal.valueOf(avail, 6)
-                                                        .multiply(BigDecimal(pct))
-                                                        .divide(BigDecimal(100), 6, RoundingMode.DOWN)
-                                                        .stripTrailingZeros()
-                                                        .toPlainString()
-                                                }
-                                                amount = computed
-                                                selectedPct = pct
-                                                quote = null
-                                                status = ""
-                                            },
-                                            label = {
-                                                Text(
-                                                    text = label,
-                                                    style = MaterialTheme.typography.labelMedium.tabular(),
-                                                    maxLines = 1
-                                                )
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
+                                AmountControls(getString(R.string.ui_amount_to_swap), amount, "NEIRO", 6, avail,
+                                    selectedPct, editable, amountError) { value, percent ->
+                                    amount = value
+                                    selectedPct = percent
+                                    quote = null
+                                    status = ""
                                 }
                             }
                         }
@@ -488,7 +425,7 @@ class SwapActivity : ComponentActivity() {
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "Quote breakdown",
+                                                text = getString(R.string.ui_quote_breakdown),
                                                 style = MaterialTheme.typography.titleMedium
                                             )
                                             Surface(
@@ -497,7 +434,7 @@ class SwapActivity : ComponentActivity() {
                                                 contentColor = MaterialTheme.colorScheme.onSecondaryContainer
                                             ) {
                                                 Text(
-                                                    text = "0.5% slippage",
+                                                    text = getString(R.string.ui_0_5_slippage),
                                                     style = MaterialTheme.typography.labelSmall.tabular(),
                                                     modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                                                 )
@@ -510,7 +447,7 @@ class SwapActivity : ComponentActivity() {
                                             horizontalArrangement = Arrangement.SpaceBetween
                                         ) {
                                             Text(
-                                                text = "Estimated return",
+                                                text = getString(R.string.ui_estimated_return),
                                                 style = MaterialTheme.typography.bodyMedium,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
@@ -524,9 +461,9 @@ class SwapActivity : ComponentActivity() {
 
                                         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                                        SwapDetailRow("Minimum received", "${TransferQuote.units(q.minimum, 9)} SOL")
-                                        SwapDetailRow("Network fee", "${TransferQuote.units(q.fee, 9)} SOL")
-                                        SwapDetailRow("Temporary account rent", "${TransferQuote.units(q.rent, 9)} SOL · returned")
+                                        SwapDetailRow(getString(R.string.ui_minimum_received), "${TransferQuote.units(q.minimum, 9)} SOL")
+                                        SwapDetailRow(getString(R.string.ui_network_fee), "${TransferQuote.units(q.fee, 9)} SOL")
+                                        SwapDetailRow(getString(R.string.ui_temporary_account_rent), getString(R.string.ui_sol_returned, TransferQuote.units(q.rent, 9)))
 
                                         if (q.expected <= q.fee) {
                                             Surface(
@@ -547,7 +484,7 @@ class SwapActivity : ComponentActivity() {
                                                         modifier = Modifier.size(20.dp)
                                                     )
                                                     Text(
-                                                        text = "The network fee is at least as much SOL as this swap returns.",
+                                                        text = getString(R.string.ui_the_network_fee_is_at_least_as),
                                                         style = MaterialTheme.typography.bodySmall,
                                                         fontWeight = FontWeight.Medium
                                                     )
@@ -556,7 +493,7 @@ class SwapActivity : ComponentActivity() {
                                         }
 
                                         Text(
-                                            text = "Raydium · 0.5% slippage. ${TransferQuote.units(q.rent, 9)} SOL rent returns in the same tx.",
+                                            text = getString(R.string.ui_raydium_0_5_slippage_sol_rent_returns, TransferQuote.units(q.rent, 9)),
                                             style = MaterialTheme.typography.bodySmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -587,7 +524,15 @@ class SwapActivity : ComponentActivity() {
                                 ) {
                                     if (status.isNotBlank()) {
                                         Text(
-                                            text = status,
+                                            text = when (status) {
+                                                "Waiting for finality" -> getString(R.string.ui_swap_finalizing)
+                                                "Swap finalized" -> getString(R.string.ui_swap_finalized)
+                                                "Swap failed on mainnet" -> getString(R.string.ui_swap_failed)
+                                                "Checking finality" -> getString(R.string.ui_swap_check)
+                                                "Swap expired" -> getString(R.string.ui_swap_expired)
+                                                "Waiting for confirmation" -> getString(R.string.ui_waiting_confirm)
+                                                else -> status
+                                            },
                                             style = MaterialTheme.typography.bodyMedium,
                                             fontWeight = FontWeight.Medium,
                                             modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite }
@@ -615,7 +560,7 @@ class SwapActivity : ComponentActivity() {
                                                 IconButton(
                                                     onClick = {
                                                         getSystemService(ClipboardManager::class.java)
-                                                            .setPrimaryClip(ClipData.newPlainText("Swap signature", sig))
+                                                            .setPrimaryClip(ClipData.newPlainText(getString(R.string.ui_swap_signature), sig))
                                                         copiedSig = true
                                                         scope.launch {
                                                             delay(2000)
@@ -625,7 +570,7 @@ class SwapActivity : ComponentActivity() {
                                                 ) {
                                                     Icon(
                                                         painter = painterResource(if (copiedSig) R.drawable.ms_check else R.drawable.ms_content_copy),
-                                                        contentDescription = "Copy signature",
+                                                        contentDescription = getString(R.string.ui_copy_signature),
                                                         tint = if (copiedSig) npn.successText else MaterialTheme.colorScheme.primary
                                                     )
                                                 }
@@ -636,7 +581,7 @@ class SwapActivity : ComponentActivity() {
                                             shape = CircleShape,
                                             modifier = Modifier.fillMaxWidth()
                                         ) {
-                                            Text("View receipt on Orb")
+                                            Text(getString(R.string.ui_view_receipt_on_orb))
                                             Spacer(Modifier.width(8.dp))
                                             Icon(
                                                 painter = painterResource(R.drawable.ms_open_in_new),

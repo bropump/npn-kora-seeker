@@ -1,5 +1,7 @@
 package com.neiropay.seeker
 
+import androidx.compose.ui.res.stringResource
+
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -14,9 +16,9 @@ internal data class MobileWallet(
     val remote: Boolean, val hasPhrase: Boolean, val provider: String = "Privy"
 )
 
-internal enum class WalletAction(val label: String) {
-    Select("Use wallet"), Export("Export backup"), Phrase("Show recovery phrase"), Details("Wallet details"),
-    Remove("Remove from list"), Restore("Restore to list"), Delete("Delete key permanently")
+internal enum class WalletAction(val label: Int) {
+    Select(R.string.ui_use_wallet), Export(R.string.ui_export_backup), Phrase(R.string.ui_show_recovery_phrase), Details(R.string.ui_wallet_details),
+    Remove(R.string.ui_remove_from_list), Restore(R.string.ui_restore_to_list), Delete(R.string.ui_delete_key_permanently)
 }
 
 @Composable
@@ -25,7 +27,7 @@ internal fun WalletList(wallets: List<MobileWallet>, busy: Boolean, onAction: (M
     val visible = wallets.filterNot { it.removed }.sortedByDescending { it.active }
     val removed = wallets.filter { it.removed }
     var showRemoved by remember { mutableStateOf(false) }
-    if (visible.isEmpty()) Text("Create a local wallet, restore a backup, or connect a remote signer.", style = MaterialTheme.typography.bodyMedium)
+    if (visible.isEmpty()) Text(stringResource(R.string.ui_create_a_local_wallet_restore_a_backup), style = MaterialTheme.typography.bodyMedium)
     else Column {
         visible.forEachIndexed { index, wallet ->
             key(wallet.address) { WalletRow(wallet,busy,onAction) }
@@ -33,17 +35,17 @@ internal fun WalletList(wallets: List<MobileWallet>, busy: Boolean, onAction: (M
         }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Button(onClick = onCreate, enabled = !busy) { Text("Create wallet") }
-        OutlinedButton(onClick = onImport, enabled = !busy) { Text("Restore wallet") }
+        Button(onClick = onCreate, enabled = !busy) { Text(stringResource(R.string.ui_create_wallet)) }
+        OutlinedButton(onClick = onImport, enabled = !busy) { Text(stringResource(R.string.ui_restore_wallet)) }
     }
     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = onPrivy, enabled = !busy) { Text("Connect Privy") }
-        TextButton(onClick = onCloud, enabled = !busy) { Text("Connect Google Cloud KMS") }
+        TextButton(onClick = onPrivy, enabled = !busy) { Text(stringResource(R.string.ui_connect_privy)) }
+        TextButton(onClick = onCloud, enabled = !busy) { Text(stringResource(R.string.ui_connect_google_cloud_kms)) }
     }
     if (removed.isNotEmpty()) {
         HorizontalDivider()
         TextButton(onClick = { showRemoved = !showRemoved }) {
-            Text(if (showRemoved) "Hide removed wallets" else "Removed wallets (${removed.size})")
+            Text(if (showRemoved) stringResource(R.string.ui_hide_removed_wallets) else stringResource(R.string.ui_removed_wallets, removed.size))
         }
         if (showRemoved) removed.forEach { wallet -> key(wallet.address) { WalletRow(wallet,busy,onAction) } }
     }
@@ -53,13 +55,13 @@ internal fun WalletList(wallets: List<MobileWallet>, busy: Boolean, onAction: (M
 private fun WalletRow(wallet: MobileWallet, busy: Boolean, onAction: (MobileWallet, WalletAction) -> Unit) {
     var menu by remember { mutableStateOf(false) }
     val colors = MaterialTheme.colorScheme
-    val protection = when { wallet.remote -> wallet.provider; wallet.recoverable -> "Local wallet"; else -> "Device-bound" }
+    val protection = when { wallet.remote -> wallet.provider; wallet.recoverable -> stringResource(R.string.ui_local_wallet); else -> stringResource(R.string.ui_device_bound) }
     ListItem(
         onClick = { onAction(wallet, WalletAction.Details) }, enabled = !busy,
-        overlineContent = if (wallet.active) {{ Text("Active wallet", color = colors.primary) }} else null,
+        overlineContent = if (wallet.active) {{ Text(stringResource(R.string.ui_active_wallet), color = colors.primary) }} else null,
         supportingContent = {
             Column {
-                Text(when { wallet.remote -> "${wallet.provider} signs remotely"; wallet.recoverable -> "Encrypted backup available"; else -> "Original device key · No backup" })
+                Text(when { wallet.remote -> stringResource(R.string.ui_signs_remotely, wallet.provider); wallet.recoverable -> stringResource(R.string.ui_encrypted_backup_available); else -> stringResource(R.string.ui_original_device_key_no_backup) })
                 Text("${wallet.address.take(6)}…${wallet.address.takeLast(6)}", style = MaterialTheme.typography.bodySmall.mono())
             }
         },
@@ -70,7 +72,7 @@ private fun WalletRow(wallet: MobileWallet, busy: Boolean, onAction: (MobileWall
         trailingContent = {
             Box(contentAlignment = Alignment.Center) {
                 IconButton(enabled = !busy, onClick = { menu = true }) {
-                    Icon(painterResource(R.drawable.ms_more_vert), contentDescription = "Actions for ${wallet.name}")
+                    Icon(painterResource(R.drawable.ms_more_vert), contentDescription = stringResource(R.string.ui_actions_for, wallet.name))
                 }
                 DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                     val actions = buildList {
@@ -83,7 +85,7 @@ private fun WalletRow(wallet: MobileWallet, busy: Boolean, onAction: (MobileWall
                     actions.forEach { action ->
                         if (action == WalletAction.Delete || action == WalletAction.Remove) HorizontalDivider()
                         DropdownMenuItem(text = {
-                            Text(if (wallet.remote && action == WalletAction.Delete) "Forget connection" else action.label, color = if (action == WalletAction.Delete) colors.error else colors.onSurface)
+                            Text(if (wallet.remote && action == WalletAction.Delete) stringResource(R.string.ui_forget_connection) else stringResource(action.label), color = if (action == WalletAction.Delete) colors.error else colors.onSurface)
                         }, onClick = { menu = false; onAction(wallet,action) })
                     }
                 }
