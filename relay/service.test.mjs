@@ -3,14 +3,9 @@ import assert from 'node:assert/strict';
 import {generateKeyPairSync,sign} from 'node:crypto';
 import {once} from 'node:events';
 import http from 'node:http';
-import {join} from 'node:path';
-import {mkdtempSync,rmSync} from 'node:fs';
-import {tmpdir} from 'node:os';
 import WebSocket from 'ws';
 import {keystring} from './cloudflare/record.mjs';
 import {createRelay} from './cloudflare/relay.mjs';
-import {openDatabase,acceptEnrollment} from './gateway/database.mjs';
-import {createService} from './server.mjs';
 
 const key=generateKeyPairSync('ed25519');
 const payer=keystring(key.publicKey.export({format:'der',type:'spki'}).subarray(-32));
@@ -117,23 +112,44 @@ test('Seeker relay makes 0 RPC calls while idle, on OPTIONS preflight, and on in
   }finally{for(const ws of clients)ws.terminate();await stop(server);}
 });
 
-test('combined entry point requires enrollment, isolates payers, persists and consumes a challenge once',async()=>{
-  const dir=mkdtempSync(join(tmpdir(),'npn-seeker-')),file=join(dir,'gateway.sqlite');
-  let db=openDatabase(file),server=createService({},db);
-  try{
-    const port=await listen(server);
-    let response=await post(port,'rpc.neiropay.app','/status',{}, {'NPN-Payer':payer});
-    assert.equal(response.status,401);
-    response=await post(port,'rpc.neiropay.app','/challenge',{}, {'NPN-Payer':payer});
-    assert.equal(response.status,200);
-    const {challenge}=response.body;
-    assert.equal((await post(port,host,'/'+payer,{jsonrpc:'2.0',id:1,method:'getVersion'})).status,404);
-    await stop(server);db.close();server=null;
-    db=openDatabase(file);
-    const enrollment={until:Date.now()+60000,spki:'storage-fixture'};
-    assert.equal(acceptEnrollment(db,'other',challenge,enrollment),false);
-    assert.equal(acceptEnrollment(db,payer,challenge,enrollment),true);
-    assert.equal(acceptEnrollment(db,payer,challenge,enrollment),false);
-    assert.deepEqual(JSON.parse(db.prepare('SELECT credential FROM devices WHERE payer=?').get(payer).credential),enrollment);
-  }finally{if(server)await stop(server);db.close();rmSync(dir,{recursive:true});}
+test('stable server node checks both signatures and the current payer listing before serving', async()=>{
+  const keys=()=>{const kp=generateKeyPairSync('ed25519');return {...kp,addr:keystring(kp.publicKey.export({format:'der',type:'spki'}).subarray(-32))};};
+  const node=keys(),next=keys(),bad=keys();
+  const url='https://'+host+'/n/'+node.addr;
+  const listed=new Set([payer,next.addr]);
+  const registry={listed:async(p,endpoint,scope)=>{
+    assert.equal(endpoint,url);assert.match(scope,/^[A-Za-z0-9_-]{43}$/);
+    return listed.has(p);
+  }};
+  const server=createRelay({},registry);
+  const port=await listen(server), clients=[];
+  async function login(p,walletKey,nodeKey=node) {
+    const ws=new WebSocket('ws://127.0.0.1:'+port+'/connect/n/'+node.addr,{headers:{host}});
+    clients.push(ws);
+    const [frame]=await once(ws,'message');
+    const proof=Buffer.concat([Buffer.from([255]),Buffer.from(['NPN-Relay/2','https://'+host,node.addr,p,JSON.parse(frame).nonce].join('\n'))]);
+    const outcome=new Promise(resolve=>{
+      ws.once('message',raw=>resolve(JSON.parse(raw).type));
+      ws.once('close',()=>resolve('closed'));
+    });
+    ws.send(JSON.stringify({type:'auth',node:node.addr,payer:p,walletSignature:sign(null,proof,walletKey.privateKey).toString('base64'),
+      nodeSignature:sign(null,proof,nodeKey.privateKey).toString('base64')}));
+    const status=await outcome;
+    if (status==='ready') ws.on('message',raw=>{const m=JSON.parse(raw);
+      ws.send(JSON.stringify({type:'reply',ticket:m.ticket,body:{jsonrpc:'2.0',id:m.body.id,result:p}}));});
+    return status;
+  }
+  const get=(method='getVersion')=>post(port,host,'/n/'+node.addr,{jsonrpc:'2.0',id:1,method});
+  try {
+    assert.equal(await login(payer,key),'ready');
+    assert.equal(await login(next.addr,bad),'closed');
+    assert.equal(await login(next.addr,next,bad),'closed');
+    assert.equal((await get()).body.result,payer);
+    assert.equal(await login(next.addr,next),'ready');
+    assert.equal((await get()).body.result,next.addr);
+    assert.equal((await get('estimateTransactionFee')).body.result,next.addr);
+    listed.delete(next.addr);
+    assert.equal((await get('estimateTransactionFee')).status,404);
+    assert.equal((await get()).body.result,next.addr);
+  } finally {for(const ws of clients)ws.terminate();await stop(server);}
 });

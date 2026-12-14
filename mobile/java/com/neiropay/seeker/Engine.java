@@ -248,9 +248,8 @@ final class Engine {
     static native byte[] deriveWallet(byte[] input, boolean words);
     static String cloudAccessToken(String account) throws Exception { return CloudKms.accessToken(account); }
     static native byte[] privySign(Context context, byte[] credentials, byte[] expectedAddress, byte[] input, boolean transaction) throws java.security.GeneralSecurityException;
-    static native String run(Context context, String config, String rpc, String genesis, OperatorKey signer, byte[] key, String apiToken, String listingSeed, String redisUrl);
+    static native String run(Context context, String config, String rpc, String genesis, OperatorKey signer, byte[] key, String apiToken, String listingSeed);
     static native String managedCachePolicy(String policy);
-    static native boolean checkCache(String policy, String redisUrl);
     static native String setupWire(byte[] payer, String blockhash, byte[] terms, byte[] signature, long rent, boolean writeRecord, boolean includeAta, String seed);
     static native String feeAddress(byte[] payer);
     static native String transferDraft(String source, String destination, String blockhash, long amount, boolean token);

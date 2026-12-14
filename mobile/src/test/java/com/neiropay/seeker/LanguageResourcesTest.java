@@ -67,8 +67,9 @@ public class LanguageResourcesTest {
             languages.add(((Element) entries.item(i)).getAttribute("android:name"));
         }
         assertEquals(LANGUAGES, languages);
-        String picker = java.nio.file.Files.readString(
-            java.nio.file.Path.of("kotlin/com/neiropay/seeker/LanguagePreference.kt"));
+        String picker = new String(
+            java.nio.file.Files.readAllBytes(new File("kotlin/com/neiropay/seeker/LanguagePreference.kt").toPath()),
+            java.nio.charset.StandardCharsets.UTF_8);
         for (String code : languages) assertTrue(code, picker.contains("\"" + code + "\" to "));
     }
 }

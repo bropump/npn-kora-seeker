@@ -197,7 +197,6 @@ internal class MainScreenState {
     var checkingRelay by mutableStateOf(false)
     var relayCheckMessage by mutableStateOf("")
     var relayCheckError by mutableStateOf(false)
-    var legacyPersonalOrigin by mutableStateOf("")
     var relayEdit = 0
 
     fun selectRelay(choice: RelayChoice) {
@@ -211,7 +210,6 @@ internal class MainScreenState {
         relayChoice = choice
         relayInput = when (choice) {
             RelayChoice.Npn -> Relay.DEFAULT_ORIGIN
-            RelayChoice.Cloudflare -> approvedRelay
             RelayChoice.Custom -> checkedCustomOrigin.takeIf { it == customRelayDraft.trim() }.orEmpty()
         }
     }
@@ -226,9 +224,6 @@ internal class MainScreenState {
         relayCheckMessage = ""
     }
 
-    var unverifiedRelay by mutableStateOf("")
-    var hasPersonalSetup by mutableStateOf(false)
-    var approvedRelay by mutableStateOf("")
     var rpcInput by mutableStateOf("")
     var customToml by mutableStateOf("")
 
@@ -292,12 +287,9 @@ internal interface MainScreenCallbacks {
     fun onCheckPrice()
     fun onTestFeeQuote()
     fun onTestDevice()
-    fun onRemovePersonalRelay()
     fun onConfirmRelay()
     fun onCancelRelay()
     fun onVerifyRelay()
-    fun onOpenWorkerUpgrade()
-    fun onOpenCloudflare()
     fun onOpenBatterySettings()
     fun onOpenTomlEditor()
     fun onApplyToml(toml: String)
@@ -365,43 +357,16 @@ private fun MainScreenRoot(state: MainScreenState, callbacks: MainScreenCallback
     val settingsListState = rememberLazyListState()
     val context = LocalContext.current
     val updates = remember { AppUpdates(context.applicationContext) }
-    val updateScope = rememberCoroutineScope()
-    var download by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
-    val install = { download = updateScope.launch { updates.install(context) } }
-    val installAccess = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult()
-    ) {
-        if (context.packageManager.canRequestPackageInstalls()) {
-            install()
-        } else {
-            updates.error = context.getString(R.string.ui_allow_npn_kora_to_install_updates_to)
-        }
-    }
     var reviewUpdate by remember { mutableStateOf(false) }
     val startUpdate: () -> Unit = { reviewUpdate = true }
     val continueUpdate: () -> Unit = {
         reviewUpdate = false
-        if (context.packageManager.canRequestPackageInstalls()) {
-            install()
-        } else {
-            try {
-                installAccess.launch(android.content.Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
-                    android.net.Uri.parse("package:${context.packageName}")))
-            } catch (_: android.content.ActivityNotFoundException) {
-                updates.error = context.getString(R.string.ui_open_android_settings_and_allow_npn_kora)
-            }
-        }
+        updates.openRelease(context)
     }
     if (reviewUpdate) {
         UpdateWalletReview(updates.latest, onDismiss = { reviewUpdate = false },
             onManage = { reviewUpdate = false; callbacks.onManageWallets() },
             onUpdate = continueUpdate)
-    }
-    if (updates.downloading) {
-        val cancel = { download?.cancel(); Unit }
-        AlertDialog(onDismissRequest = cancel, title = { Text(stringResource(R.string.ui_updating_npn_kora)) },
-            text = { Text(stringResource(R.string.ui_downloading_version, updates.latest, updates.percent)) },
-            confirmButton = { TextButton(onClick = cancel) { Text(stringResource(R.string.ui_cancel)) } })
     }
     LaunchedEffect(updates.error) {
         if (updates.error.isNotEmpty()) snackbarHostState.showSnackbar(updates.error, duration = SnackbarDuration.Short)
@@ -1630,14 +1595,14 @@ private fun SettingsTab(
                     else -> {
                         if (updates.error.isNotEmpty()) Text(updates.error)
                         if (updates.available) {
-                            Button(enabled = !updates.checking && !updates.downloading, onClick = startUpdate) { Text(stringResource(R.string.ui_update_to, updates.latest)) }
+                            Button(enabled = !updates.checking, onClick = startUpdate) { Text(stringResource(R.string.ui_update_to, updates.latest)) }
                         } else {
                             if (updates.latest.isNotEmpty() && updates.error.isEmpty() && !updates.checking) {
                                 Text(if (updates.latest == BuildConfig.VERSION_NAME) stringResource(R.string.ui_you_re_up_to_date)
                                     else stringResource(R.string.ui_latest_published_version_this_device_has, updates.latest, BuildConfig.VERSION_NAME))
                             }
                         }
-                        TextButton(enabled = !updates.checking && !updates.downloading, onClick = { scope.launch { updates.check(true) } }) {
+                        TextButton(enabled = !updates.checking, onClick = { scope.launch { updates.check(true) } }) {
                             Text(if (updates.checking) stringResource(R.string.ui_checking) else stringResource(R.string.ui_check_for_updates))
                         }
                     }

@@ -39,14 +39,14 @@ final class PriceFeedSettings {
             if (!file.getBaseFile().exists()) return new PriceFeedSettings(PriceFeed.NPN, "");
             throw missing;
         }
-        JSONObject saved = SettingsVault.open(new String(sealed, StandardCharsets.UTF_8));
+        JSONObject saved = SettingsVault.open(new String(sealed, StandardCharsets.UTF_8), SettingsVault.AAD_PRICE_FEED);
         return new PriceFeedSettings(saved.getString("provider"), saved.optString("apiKey"));
     }
 
     void save(Context ctx) throws Exception {
         JSONObject data = new JSONObject().put("provider", provider);
         if (hasKey()) data.put("apiKey", jupiterKey);
-        byte[] sealed = SettingsVault.seal(data).getBytes(StandardCharsets.UTF_8);
+        byte[] sealed = SettingsVault.seal(data, SettingsVault.AAD_PRICE_FEED).getBytes(StandardCharsets.UTF_8);
         AtomicFile file = file(ctx);
         FileOutputStream out = file.startWrite();
         try { out.write(sealed); file.finishWrite(out); }

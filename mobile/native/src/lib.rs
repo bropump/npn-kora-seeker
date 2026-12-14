@@ -1,4 +1,5 @@
 mod activity;
+mod rpc_cache;
 mod operator_cache;
 mod swap;
 mod listing;
@@ -75,6 +76,7 @@ fn wait_signature(rpc_url: String, signature: String, commitment: String, timeou
         .unwrap_or_else(|| "fallback:null".into())
 }
 
+#[cfg(target_os = "android")]
 fn init_tls(env: &mut JNIEnv, context: &JObject) -> Result<()> {
     let mut ready = TLS_INIT.lock().unwrap();
     if *ready {
@@ -103,6 +105,11 @@ fn init_tls(env: &mut JNIEnv, context: &JObject) -> Result<()> {
     }
 }
 
+#[cfg(not(target_os = "android"))]
+fn init_tls(_env: &mut JNIEnv, _context: &JObject) -> Result<()> {
+    Ok(())
+}
+
 struct Lifecycle(jni::JavaVM, jni::objects::GlobalRef);
 impl Lifecycle {
     fn notify(&self, port: i32) -> Result<()> {
@@ -117,15 +124,22 @@ impl Lifecycle {
     }
 }
 
-async fn serve(lifecycle: Lifecycle, mut config: Config, wallet: wallet::Wallet, rpc_url: String, genesis: String, listing_seed: String, stop: oneshot::Receiver<()>) -> Result<()> {
+async fn serve(lifecycle: Lifecycle, mut config: Config, wallet: wallet::Wallet, rpc_url: String, genesis: String, api_token: String, listing_seed: String, stop: oneshot::Receiver<()>) -> Result<()> {
     config.metrics.enabled = false;
+    anyhow::ensure!(!api_token.is_empty(), "Missing local pairing credential");
+    config.kora.auth.api_keys = Some(vec![api_token]);
     anyhow::ensure!(genesis == "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d" && rpc_url.starts_with("https://"), "An HTTPS Solana mainnet RPC is required");
     anyhow::ensure!(matches!(config.validation.price_source, kora_lib::oracle::PriceSource::Jupiter), "Mainnet operator requires Jupiter pricing");
-    // Kora owns caching. In particular slot and forced reads must reach the provider.
-    let rpc = Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_with_timeout_and_commitment(
+    let rpc_config = solana_rpc_client::rpc_client::RpcClientConfig::with_commitment(
+        solana_commitment_config::CommitmentConfig::confirmed(),
+    );
+    let sender = solana_rpc_client::http_sender::HttpSender::new_with_timeout(
         rpc_url,
         std::time::Duration::from_secs(90),
-        solana_commitment_config::CommitmentConfig::confirmed(),
+    );
+    let rpc = Arc::new(solana_rpc_client::nonblocking::rpc_client::RpcClient::new_sender(
+        rpc_cache::CachingRpcSender::new(sender),
+        rpc_config,
     ));
     anyhow::ensure!(
         rpc.get_genesis_hash().await.map_err(|_| anyhow!("Cannot verify Solana RPC network"))?.to_string() == genesis,
@@ -156,13 +170,13 @@ async fn serve(lifecycle: Lifecycle, mut config: Config, wallet: wallet::Wallet,
 }
 
 #[no_mangle]
-pub extern "system" fn Java_com_neiropay_seeker_Engine_run(mut env: JNIEnv, _: JClass, context: JObject, config: JString, rpc: JString, genesis: JString, handle: JObject, key: jni::objects::JByteArray, api: JString, listing_seed: JString, redis_url: JString) -> jstring {
+pub extern "system" fn Java_com_neiropay_seeker_Engine_run(mut env: JNIEnv, _: JClass, context: JObject, config: JString, rpc: JString, genesis: JString, handle: JObject, key: jni::objects::JByteArray, api: JString, listing_seed: JString) -> jstring {
     STOPPING.store(false, Ordering::SeqCst);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<()> {
         init_tls(&mut env, &context)?;
         let lifecycle = Lifecycle(env.get_java_vm()?, env.new_global_ref(&context)?);
         let text = String::from(env.get_string(&config)?);
-        let config = operator_cache::configure(&text, env.get_string(&redis_url)?.into())?;
+        let config = operator_cache::configure(&text)?;
         let genesis = String::from(env.get_string(&genesis)?);
         let rpc_url: String = env.get_string(&rpc)?.into();
         let token: String = env.get_string(&api)?.into();
@@ -170,7 +184,6 @@ pub extern "system" fn Java_com_neiropay_seeker_Engine_run(mut env: JNIEnv, _: J
         let key = env.convert_byte_array(key)?;
         let wallet = wallet::Wallet::new(&mut env, handle, &key)?;
 
-        std::env::set_var("KORA_API_KEY", token);
         let (tx, rx) = oneshot::channel();
         {
             let mut guard = STOP.lock().unwrap();
@@ -180,7 +193,7 @@ pub extern "system" fn Java_com_neiropay_seeker_Engine_run(mut env: JNIEnv, _: J
             *guard = Some(tx);
         }
         let rt = tokio::runtime::Builder::new_multi_thread().worker_threads(4).enable_all().build()?;
-        rt.block_on(serve(lifecycle, config, wallet, rpc_url, genesis, listing_seed, rx))
+        rt.block_on(serve(lifecycle, config, wallet, rpc_url, genesis, token, listing_seed, rx))
     }));
     let message = match result {
         Ok(Ok(())) => String::new(),
@@ -218,20 +231,4 @@ pub extern "system" fn Java_com_neiropay_seeker_Engine_priceCheck(mut env: JNIEn
             std::ptr::null_mut()
         }
     }
-}
-
-// Diagnostic runs the same policy adapter and authenticated Kora connection
-// check as startup, without opening a wallet or initializing signer globals.
-#[no_mangle]
-pub extern "system" fn Java_com_neiropay_seeker_Engine_checkCache(
-    mut env: JNIEnv, _: JClass, policy: JString, endpoint: JString,
-) -> jni::sys::jboolean {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Result<bool> {
-        let text = String::from(env.get_string(&policy)?);
-        let config = operator_cache::configure(&text, env.get_string(&endpoint)?.into())?;
-        let cache = &config.kora.cache;
-        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
-        use kora_lib::validator::cache_validator::CacheValidator;
-        Ok(cache.enabled && runtime.block_on(CacheValidator::validate_rpc_cache(cache)).0.is_empty())
-    })).ok().and_then(Result::ok).unwrap_or(false) as jni::sys::jboolean
 }

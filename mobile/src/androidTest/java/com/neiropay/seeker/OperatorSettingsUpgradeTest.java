@@ -18,7 +18,7 @@ public class OperatorSettingsUpgradeTest {
         String rpc = "https://provider.example/mainnet?key=fixture";
         String relay = "https://relay.example";
         JSONObject old = new JSONObject().put("rpc",rpc).put("relayChoice","Custom").put("relay",relay)
-            .put(PhoneRelay.CUSTOM,relay).put("peer","fixture").put("advanced","# fixture");
+            .put(OperatorService.CUSTOM_RELAY,relay).put("peer","fixture").put("advanced","# fixture");
         SettingsVault.save(prefs,old);
         String encrypted = prefs.getString("protectedSettings",null);
         Object[] expected = {rpc,relay,"Custom","fixture","# fixture"};

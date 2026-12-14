@@ -163,7 +163,7 @@ discover_android_home() {
     fi
   done
 
-  die "Android SDK not found. Set ANDROID_HOME (Platform 37.0 and Build Tools 36.0.0)."
+  die "Android SDK not found. Set ANDROID_HOME (Platform 36 and Build Tools 36.0.0)."
 }
 
 discover_sdk_tools() {

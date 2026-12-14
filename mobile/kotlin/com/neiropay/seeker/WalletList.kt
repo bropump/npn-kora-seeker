@@ -2,6 +2,7 @@ package com.neiropay.seeker
 
 import androidx.compose.ui.res.stringResource
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -57,7 +58,8 @@ private fun WalletRow(wallet: MobileWallet, busy: Boolean, onAction: (MobileWall
     val colors = MaterialTheme.colorScheme
     val protection = when { wallet.remote -> wallet.provider; wallet.recoverable -> stringResource(R.string.ui_local_wallet); else -> stringResource(R.string.ui_device_bound) }
     ListItem(
-        onClick = { onAction(wallet, WalletAction.Details) }, enabled = !busy,
+        modifier = Modifier.clickable(enabled = !busy) { onAction(wallet, WalletAction.Details) },
+        headlineContent = { Text(wallet.name, maxLines = 2, overflow = TextOverflow.Ellipsis) },
         overlineContent = if (wallet.active) {{ Text(stringResource(R.string.ui_active_wallet), color = colors.primary) }} else null,
         supportingContent = {
             Column {
@@ -92,5 +94,5 @@ private fun WalletRow(wallet: MobileWallet, busy: Boolean, onAction: (MobileWall
             }
         },
         colors = ListItemDefaults.colors(containerColor = if (wallet.active) colors.secondaryContainer else colors.surface)
-    ) { Text(wallet.name, maxLines = 2, overflow = TextOverflow.Ellipsis) }
+    )
 }

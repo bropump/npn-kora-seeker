@@ -27,6 +27,7 @@ fi
 native_so="native/target/aarch64-linux-android/release/libneiro_seeker.so"
 staged_so="build/native-libs/arm64-v8a/libneiro_seeker.so"
 mkdir -p build/native-libs/arm64-v8a
+rm -f build/native-libs/arm64-v8a/libnpn_redis.so
 if [ -f "$native_so" ]; then
   cp "$native_so" "$staged_so"
 elif [ ! -f "$staged_so" ]; then

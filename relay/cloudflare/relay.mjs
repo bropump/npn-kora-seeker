@@ -1,8 +1,10 @@
 import {randomBytes,randomUUID,createPublicKey,verify} from 'node:crypto';
+import {nodeRoute,nodeAuth} from './relay-v2.mjs';
 import {WebSocketServer} from 'ws';
 import {keybytes} from './record.mjs';
 import {clientIP,json,rateLimiter,readBytes,serverFor} from '../http.mjs';
 
+const bootstrap=new Set(['npnOperatorProof','getPayerSigner','getConfig','getVersion']);
 const methods=new Set(["npnOperatorProof","signTransaction","signAndSendTransaction","getVersion","getConfig","getPayerSigner","getBlockhash","getSupportedTokens","estimateTransactionFee","liveness"]);
 function legacyWallet(host){
   const m=/^op-([a-z2-7]{52})\.neiropay\.com$/.exec(host);if(!m)return;
@@ -15,7 +17,7 @@ function legacyWallet(host){
   return {payer:"1".repeat(zero)+text,key:new Uint8Array(key)};
 }
 
-export function createRelay(env, registry, gatewayHandler) {
+export function createRelay(env, registry) {
   const host=env.RELAY_HOST||'seeker.neiropay.com';
   const operators=new Set((env.OPERATORS||'').split(',').map(p=>p.trim()).filter(Boolean));
   const sessions=new Map(), slots=new Map();
@@ -24,23 +26,25 @@ export function createRelay(env, registry, gatewayHandler) {
   function route(req, connect) {
     const hostname=req.headers.host;
     if(hostname===host){
+      const node=nodeRoute(req.url,'https://'+host);
+      if (node) return node.connect===connect ? {...node,url:node.publicUrl} : null;
       const pattern=connect ? /^\/connect\/([1-9A-HJ-NP-Za-km-z]{32,44})\/?$/ : /^\/([1-9A-HJ-NP-Za-km-z]{32,44})\/?$/;
       const payer=pattern.exec(req.url)?.[1];
       try{keybytes(payer);}catch{return null;}
-      return {payer,origin:'https://'+host,url:'https://'+host+'/'+payer};
+      return {payer,sessionKey:payer,origin:'https://'+host,url:'https://'+host+'/'+payer};
     }
     const legacy=legacyWallet(hostname||'');
     if(!legacy || !operators.has(legacy.payer) || req.url!==(connect?'/connect':'/'))return null;
-    return {payer:legacy.payer,origin:'https://'+hostname,url:'https://'+hostname+'/'};
+    return {payer:legacy.payer,sessionKey:legacy.payer,origin:'https://'+hostname,url:'https://'+hostname+'/'};
   }
 
   const server=serverFor(async (req,res)=>{
-    if(req.headers.host===(env.GATEWAY_HOST||'rpc.neiropay.app'))return gatewayHandler(req,res);
     const target=route(req,false);
     if (!target) return json(res,404,{error:'Unknown operator'});
-    const {payer,url}=target;
+    const {payer,url,sessionKey}=target;
     if (!limit(clientIP(req))) return json(res,429,{error:'Rate limited'});
     res.setHeader('access-control-allow-origin','*');
+    if (target.node && req.method==='GET') return json(res,200,{protocol:'npn-relay/2',node:target.node,listingVersion:7});
     if (req.method==='OPTIONS') {
       res.writeHead(204,{'access-control-allow-methods':'POST, OPTIONS','access-control-allow-headers':'content-type'});
       return res.end();
@@ -51,14 +55,16 @@ export function createRelay(env, registry, gatewayHandler) {
     try { body=JSON.parse(bytes); } catch {return json(res,400,{error:'Invalid JSON'});}
     if (body?.jsonrpc!=='2.0' || !methods.has(body.method) || !(Number.isSafeInteger(body.id)||typeof body.id==='string'))
       return json(res,400,{jsonrpc:'2.0',id:body?.id,error:{code:-32601,message:'Unsupported Kora method'}});
-    if(!await registry.listed(payer,url))return json(res,404,{error:'No active mainnet listing'});
-    const session=sessions.get(payer);
+    if (!target.node && !await registry.listed(payer,url)) return json(res,404,{error:'No active mainnet listing'});
+    const session=sessions.get(sessionKey);
     if (!session || session.url!==url) return json(res,503,{error:'Operator offline'});
     if (body.method==='npnOperatorProof' && !session.operatorProof) return json(res,200,{jsonrpc:'2.0',id:body.id,error:{code:-32601,message:'Operator proof method unavailable'}});
     if (session.inFlight>=12) return json(res,429,{error:'Operator busy'});
     session.inFlight++;
     try {
-      if (sessions.get(payer)!==session || session.ws.readyState!==1) return json(res,503,{error:'Operator disconnected'});
+      if (target.node && !bootstrap.has(body.method) && !await registry.listed(session.payer,url,session.scope))
+        return json(res,404,{error:'No active mainnet listing'});
+      if (sessions.get(sessionKey)!==session || session.ws.readyState!==1) return json(res,503,{error:'Operator disconnected'});
       if (['signTransaction','signAndSendTransaction'].includes(body.method) && !session.payments)
         return json(res,200,{jsonrpc:'2.0',id:body.id,error:{code:-32601,message:'Public sponsorship disabled'}});
       const ticket=randomUUID();
@@ -78,19 +84,20 @@ export function createRelay(env, registry, gatewayHandler) {
     const target=route(req,true);
     const reject=status=>socket.end('HTTP/1.1 '+status+'\r\nConnection: close\r\nContent-Length: 0\r\n\r\n');
     if (!target || req.method!=='GET') return reject('404 Not Found');
-    const {payer,origin,url}=target;
-    if (!limit(clientIP(req)) || sockets.clients.size>=512 || (slots.get(payer)||0)>=12) return reject('429 Too Many Requests');
+    const {payer,origin,url,sessionKey}=target;
+    if (!limit(clientIP(req)) || sockets.clients.size>=512 || (slots.get(sessionKey)||0)>=12) return reject('429 Too Many Requests');
     try {
-      if(!await registry.listed(payer,url))return reject('404 Not Found');
+      if(!target.node && !await registry.listed(payer,url))return reject('404 Not Found');
     }catch{return reject('503 Service Unavailable');}
     if(socket.destroyed)return;
-    if(sockets.clients.size>=512 || (slots.get(payer)||0)>=12)return reject('429 Too Many Requests');
+    if(sockets.clients.size>=512 || (slots.get(sessionKey)||0)>=12)return reject('429 Too Many Requests');
     sockets.handleUpgrade(req,socket,head,ws=>{
-      slots.set(payer,(slots.get(payer)||0)+1);
+      slots.set(sessionKey,(slots.get(sessionKey)||0)+1);
       const nonce=randomBytes(32).toString('base64url'), deadline=Date.now()+8000;
       const timer=setTimeout(()=>ws.terminate(),8000);
       const session={ws,url,payer,pending:new Map(),inFlight:0,payments:false,operatorProof:false};
       let authenticated=false;
+      let authenticating=false;
       let alive=true;
       const heartbeat=setInterval(()=>{
         if (!alive) return ws.terminate();
@@ -101,36 +108,45 @@ export function createRelay(env, registry, gatewayHandler) {
       ws.on('error',()=>ws.terminate());
       ws.on('close',()=>{
         clearTimeout(timer);clearInterval(heartbeat);
-        const remaining=slots.get(payer)-1;
-        if (remaining) slots.set(payer,remaining); else slots.delete(payer);
-        if (sessions.get(payer)===session) {
-          sessions.delete(payer);
-          registry.invalidate?.(payer);
+        const remaining=slots.get(sessionKey)-1;
+        if (remaining) slots.set(sessionKey,remaining); else slots.delete(sessionKey);
+        if (sessions.get(sessionKey)===session) {
+          sessions.delete(sessionKey);
+          registry.invalidate?.(session.payer);
         }
         for (const finish of session.pending.values()) finish(null);
       });
-      ws.on('message',(data,binary)=>{
+      ws.on('message',async(data,binary)=>{
         try {
           if (binary) throw Error();
           const msg=JSON.parse(data);
           if (!authenticated) {
-            if (Date.now()>deadline || msg.type!=='auth' || msg.payer!==payer || typeof msg.signature!=='string' || msg.signature.length!==88) throw Error();
-            const publicKey=createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),keybytes(payer)]),type:'spki',format:'der'});
-            const proof=Buffer.concat([Buffer.from([255]),Buffer.from(['NeiroPayRelay/1',origin,payer,nonce].join('\n'))]);
-            if (!verify(null,proof,publicKey,Buffer.from(msg.signature,'base64'))) throw Error();
+            if (authenticating || Date.now()>deadline || msg.type!=='auth') throw Error();
+            authenticating=true;
+            if (target.node) {
+              if (!nodeAuth(msg,target,nonce)) throw Error();
+              session.scope=nonce;
+            } else {
+              if (Date.now()>deadline || msg.type!=='auth' || msg.payer!==payer || typeof msg.signature!=='string' || msg.signature.length!==88) throw Error();
+              const publicKey=createPublicKey({key:Buffer.concat([Buffer.from('302a300506032b6570032100','hex'),keybytes(payer)]),type:'spki',format:'der'});
+              const proof=Buffer.concat([Buffer.from([255]),Buffer.from(['NeiroPayRelay/1',origin,payer,nonce].join('\n'))]);
+              if (!verify(null,proof,publicKey,Buffer.from(msg.signature,'base64'))) throw Error();
+            }
+            if (Date.now()>deadline || ws.readyState!==1) throw Error();
+            session.payer=msg.payer;
             clearTimeout(timer);
             authenticated=true;
             session.payments=msg.payments===true;
             session.operatorProof=msg.operatorProof===true;
-            const prev=sessions.get(payer);
+            const prev=sessions.get(sessionKey);
             if (prev) {
-              registry.invalidate?.(payer);
+              registry.invalidate?.(prev.payer);
               prev.ws.terminate();
             }
-            sessions.set(payer,session);
+            sessions.set(sessionKey,session);
             return ws.send(JSON.stringify({type:'ready'}));
           }
-          if (sessions.get(payer)!==session || msg.type!=='reply') throw Error();
+          if (sessions.get(sessionKey)!==session || msg.type!=='reply') throw Error();
           session.pending.get(msg.ticket)?.(msg.body);
         } catch {ws.close(1008,'Message rejected');}
       });

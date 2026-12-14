@@ -1,4 +1,4 @@
-import {readRecord, recordAddress} from './record.mjs';
+import {listingQuery,matchesListing} from './listing.mjs';
 
 const MAINNET = '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d';
 const MAX_REGISTRY_BYTES = 65536;
@@ -84,12 +84,13 @@ async function ensureMainnetGenesis(rpc, rpcFetch) {
 export async function isListed(payer, publicUrl, rpcFetch, rpc, options = {}) {
   if (!rpc) throw Error('Triton registry endpoint required');
   const endpoint = new URL(rpc);
-  if (endpoint.protocol !== 'https:' || !['.rpcpool.com', '.triton.one'].some(s => endpoint.hostname.endsWith(s)))
+  if (endpoint.protocol !== 'https:' || endpoint.username || endpoint.password || endpoint.hash ||
+      !['.rpcpool.com', '.triton.one'].some(s => endpoint.hostname.endsWith(s)))
     throw Error('Triton registry endpoint required');
 
   const cacheMs = Number.isSafeInteger(options.cacheMs) && options.cacheMs > 0 ? options.cacheMs : 0;
   const urlKey = Array.isArray(publicUrl) ? publicUrl.join('|') : String(publicUrl);
-  const key = `${rpc}\0${payer}\0${urlKey}`;
+  const key = `${rpc}\0${payer}\0${urlKey}` + (options.session ? '\0' + options.session : '');
   const now = Date.now();
   if (cacheMs > 0) {
     const until = listingCache.get(key);
@@ -103,22 +104,10 @@ export async function isListed(payer, publicUrl, rpcFetch, rpc, options = {}) {
 
   const job = (async () => {
     await ensureMainnetGenesis(rpc, rpcFetch);
-    const address = recordAddress(payer);
-    const result = await rpcCall(rpc, 'getAccountInfo', [address, {commitment: 'finalized', encoding: 'base64'}], rpcFetch);
-    if (!Number.isSafeInteger(result?.context?.slot) || !Object.hasOwn(result, 'value')) throw Error('Incomplete registry response');
-    const account = result.value;
-    if (!account || !Number.isSafeInteger(account.lamports) || account.lamports <= 0) {
-      listingCache.delete(key);
-      return false;
-    }
-    let ok = false;
-    try {
-      const listing = readRecord(address, account, MAINNET);
-      ok = listing.operator === payer && listing.payment === payer &&
-        (Array.isArray(publicUrl) ? publicUrl.includes(listing.url) : listing.url === publicUrl);
-    } catch {
-      ok = false;
-    }
+    const urls = Array.isArray(publicUrl) ? publicUrl : [publicUrl];
+    const query = listingQuery(payer, urls[0]);
+    const result = await rpcCall(rpc, query.method, query.params, rpcFetch);
+    const ok = urls.some(url => matchesListing(query,result,MAINNET,payer,url));
     if (ok && cacheMs > 0) {
       if (listingCache.size >= 16_384) {
         const ts = Date.now();

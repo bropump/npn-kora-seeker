@@ -34,7 +34,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
     private SharedPreferences prefs;
     private MainScreenState uiState;
     private boolean readingBalance, syncingEarnings, earningsDirty;
-    private boolean removingRelay;
     private String publishedUrl;
     private boolean balanceRefreshRequested = true;
     private boolean autoSetup;
@@ -57,36 +56,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), result -> {
             if (result.getResultCode() == RESULT_OK) recreate();
         });
-    private final androidx.activity.result.ActivityResultLauncher<Intent> cloudflareSetup =
-        registerForActivityResult(new androidx.activity.result.contract.ActivityResultContracts.StartActivityForResult(), result -> {
-            Intent data = result.getData();
-            if (removingRelay || result.getResultCode() != RESULT_OK || data == null) return;
-            saveLinkedRelay(data.getStringExtra("origin"), data.getStringExtra("node"));
-        });
 
-    private void saveLinkedRelay(String origin, String node) {
-        if (isDestroyed() || removingRelay || !PersonalTunnel.isOrigin(origin) || !PhoneRelay.permitted(this, origin)) return;
-        try {
-            if (!relayNode().equals(node)) return;
-            JSONObject next = new JSONObject(saved.toString()).put(RelayIdentity.NODE, node);
-            next.remove(PhoneRelay.UNVERIFIED);
-            next.put(PhoneRelay.APPROVED, origin).put("pendingTunnel", origin);
-            SettingsVault.save(prefs, next);
-            saved = next;
-            uiState.setUnverifiedRelay("");
-            uiState.setApprovedRelay(origin);
-            uiState.selectRelay(RelayChoice.Cloudflare);
-            checkedNodeOrigin = origin;
-            checkedNodeMode = true;
-            checkedNodeId = node;
-            uiState.setReconnectCheckedRelay(!configuredNodeRoutes());
-            getSharedPreferences("cloudflare-claim", MODE_PRIVATE).edit().clear().commit();
-            uiState.setHasPersonalSetup(false);
-            note(getString(R.string.ui_cloudflare_relay_linked_select_use_relay_to));
-        } catch (Exception e) { note(getString(R.string.ui_could_not_save_your_relay_reopen_cloudflare)); }
-    }
-
-    private boolean checkingCloudflareClaim;
     private String checkedNodeOrigin = "", checkedNodeId = "";
     private boolean checkedNodeMode;
 
@@ -108,27 +78,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         String node = RelayIdentity.get(this).id;
         RelayIdentity.requireIdentity(saved.optString(RelayIdentity.NODE), node);
         return node;
-    }
-
-    private void resumeCloudflareClaim() {
-        if (checkingCloudflareClaim || removingRelay || !uiState.getHasPersonalSetup()) return;
-        checkingCloudflareClaim = true;
-        io.execute(() -> {
-            String result = null, node = null;
-            try {
-                node = relayNode();
-                CloudflareClaim claim = new CloudflareClaim(this, node);
-                CloudflareClaim.Pending pending = claim.pending();
-                if (pending != null && claim.linkIfClaimed(pending.getOrigin())) result = pending.getOrigin();
-            } catch (Exception ignored) {
-                // Pending setup stays available in Network, which can display a retryable error.
-            }
-            String origin = result, linkedNode = node;
-            runOnUiThread(() -> {
-                checkingCloudflareClaim = false;
-                if (origin != null && !isDestroyed() && uiState.getHasPersonalSetup()) saveLinkedRelay(origin, linkedNode);
-            });
-        });
     }
 
     private void refreshSoon() {
@@ -217,12 +166,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         String initialRpc = savedRpc();
         uiState.setSavedRpcUrl(initialRpc);
         uiState.setRpcInput(initialRpc);
-        uiState.setRelayInput(Relay.savedOrigin(saved.optString("pendingTunnel", saved.optString("relay", Relay.DEFAULT_ORIGIN))));
-        uiState.setUnverifiedRelay(saved.optString(PhoneRelay.UNVERIFIED));
-        String approvedRelay = saved.optString(PhoneRelay.APPROVED);
-        if (PersonalTunnel.isOrigin(approvedRelay)) uiState.setApprovedRelay(approvedRelay);
+        uiState.setRelayInput(Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN)));
         restoreRelaySelection();
-        if (saved.has("pendingTunnel") && approvedRelay.equals(saved.optString("pendingTunnel"))) uiState.selectRelay(RelayChoice.Cloudflare);
         uiState.setCustomToml(advanced);
 
         String savedMode = prefs.getString("priceMode", "margin");
@@ -291,38 +236,9 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             @Override public void onCheckPrice() { checkPrice(false); }
             @Override public void onTestFeeQuote() { quote(); }
             @Override public void onTestDevice() { checkDevice(); }
-            @Override public void onRemovePersonalRelay() { removePersonalRelay(); }
             @Override public void onConfirmRelay() { applyRelay(); }
-            @Override public void onCancelRelay() {
-                try {
-                    saved.remove("pendingTunnel");
-                    SettingsVault.save(prefs, saved);
-                    restoreRelaySelection();
-                } catch (Exception e) { note(getString(R.string.ui_could_not_restore_the_relay_selection)); }
-            }
+            @Override public void onCancelRelay() { restoreRelaySelection(); }
             @Override public void onVerifyRelay() { verifyRelay(); }
-            @Override public void onOpenWorkerUpgrade() {
-                String origin = uiState.getApprovedRelay();
-                if (uiState.getRelayChoice() != RelayChoice.Cloudflare || !PersonalTunnel.isOrigin(origin)
-                        || !origin.equals(uiState.getLegacyPersonalOrigin()) || !PhoneRelay.permitted(MainActivity.this, origin)) return;
-                try (java.io.InputStream input = getAssets().open("cloudflare/personal-worker.mjs")) {
-                    String script = new String(input.readAllBytes(), StandardCharsets.UTF_8);
-                    getSystemService(ClipboardManager.class).setPrimaryClip(ClipData.newPlainText("NPN personal Worker code", script));
-                    startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse("https://dash.cloudflare.com/?to=/:account/workers-and-pages")));
-                } catch (Exception e) { note(getString(R.string.ui_couldn_t_open_the_worker_update_try)); }
-            }
-            @Override public void onOpenCloudflare() {
-                if (removingRelay) return;
-                io.execute(() -> {
-                    try {
-                        String node = relayNode();
-                        runOnUiThread(() -> {
-                            if (!isDestroyed() && !removingRelay)
-                                cloudflareSetup.launch(new Intent(MainActivity.this, ClaimRelayActivity.class).putExtra("node", node));
-                        });
-                    } catch (Exception e) { runOnUiThread(() -> note(getString(R.string.ui_could_not_open_this_installation_s_relay))); }
-                });
-            }
             @Override public void onOpenBatterySettings() {
                 startActivity(new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS));
             }
@@ -372,34 +288,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
         if (!settingsError.isEmpty()) note(settingsError);
         refreshActivity(false);
-    }
-
-    private void removePersonalRelay() {
-        if (removingRelay) return;
-        removingRelay = true;
-        io.execute(() -> {
-            try {
-                CloudflareClaim.Companion.forgetSetup(this);
-                runOnUiThread(() -> {
-                    removingRelay = false;
-                    if (isDestroyed()) return;
-                    try {
-                        JSONObject next = new JSONObject(saved.toString());
-                        PhoneRelay.remove(next);
-                        SettingsVault.save(prefs, next);
-                        saved = next;
-                        uiState.setApprovedRelay("");
-                        uiState.setUnverifiedRelay("");
-                        uiState.setHasPersonalSetup(false);
-                        restoreRelaySelection();
-                        if (servicePresent()) startService(new Intent(this, OperatorService.class).setAction(OperatorService.RELAY_REMOVED));
-                        note(getString(R.string.ui_personal_relay_removed_from_this_phone));
-                    } catch (Exception e) { note(getString(R.string.ui_could_not_save_your_relay_settings_retry)); }
-                });
-            } catch (Exception e) {
-                runOnUiThread(() -> { removingRelay = false; if (!isDestroyed()) note(getString(R.string.ui_could_not_remove_the_personal_relay_try)); });
-            }
-        });
     }
 
     private void openListing(boolean leave) {
@@ -572,16 +460,12 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         final String origin, node;
         try {
             node = relayNode();
-            if (choice == RelayChoice.Npn) origin = Relay.DEFAULT_ORIGIN;
-            else if (choice == RelayChoice.Cloudflare) {
-                origin = uiState.getApprovedRelay();
-                if (origin.isEmpty()) throw new IllegalArgumentException(getString(R.string.ui_finish_cloudflare_setup_to_verify_this_relay));
+            if (choice == RelayChoice.Npn) {
+                origin = Relay.DEFAULT_ORIGIN;
             } else {
                 origin = RelayVerifier.origin(uiState.getCustomRelayDraft(), wallet, node);
                 if (origin.equals(Relay.DEFAULT_ORIGIN)) throw new IllegalArgumentException(getString(R.string.ui_choose_npn_relay_for_this_address));
             }
-            if (PhoneRelay.isWorker(origin) && !PhoneRelay.customWorker(origin) && !PhoneRelay.allowed(this, saved, origin))
-                throw new IllegalArgumentException(getString(R.string.ui_complete_cloudflare_setup_on_this_phone_to));
         } catch (Exception e) {
             uiState.setRelayCheckError(true);
             uiState.setRelayCheckMessage(e.getMessage() == null || e.getCause() instanceof java.net.URISyntaxException
@@ -591,7 +475,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
         final boolean allowLegacy = !wallet.isEmpty() && !savedNodeRoutes()
                 && origin.equals(Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN)));
         checkedNodeOrigin = "";
-        uiState.setLegacyPersonalOrigin("");
         uiState.setCheckingRelay(true);
         if (choice == RelayChoice.Custom) {
             uiState.setRelayInput("");
@@ -610,11 +493,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                         uiState.setRelayCheckMessage(getString(R.string.ui_the_operator_wallet_changed_verify_again));
                         return;
                     }
-                    if (choice == RelayChoice.Cloudflare && !result.nodeRoute) uiState.setLegacyPersonalOrigin(origin);
                     checkedNodeOrigin = origin;
                     checkedNodeMode = result.nodeRoute;
                     checkedNodeId = node;
-                    uiState.setReconnectCheckedRelay(saved.has(PhoneRelay.PREVIOUS_WORKER) || result.nodeRoute != configuredNodeRoutes());
+                    uiState.setReconnectCheckedRelay(result.nodeRoute != configuredNodeRoutes());
                     if (choice == RelayChoice.Custom) {
                         uiState.setCustomRelayDraft(origin);
                         uiState.setCheckedCustomOrigin(origin);
@@ -636,7 +518,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     if (isDestroyed() || edit != uiState.getRelayEdit()) return;
                     uiState.setCheckingRelay(false);
                     uiState.setRelayCheckError(true);
-                    if (choice == RelayChoice.Cloudflare && e instanceof RelayVerifier.LegacyWorker) uiState.setLegacyPersonalOrigin(origin);
                     uiState.setRelayCheckMessage(e instanceof RelayVerifier.Failure || e instanceof RelayVerifier.LegacyWorker ? e.getMessage()
                             : getString(R.string.ui_couldn_t_reach_the_relay_check_the));
                 });
@@ -646,9 +527,8 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
 
     private void restoreRelaySelection() {
         String active = Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN));
-        boolean personal = active.equals(uiState.getApprovedRelay()) && !"Custom".equals(saved.optString("relayChoice"));
-        RelayChoice choice = active.equals(Relay.DEFAULT_ORIGIN) ? RelayChoice.Npn : personal ? RelayChoice.Cloudflare : RelayChoice.Custom;
-        String custom = saved.optString(PhoneRelay.CUSTOM, choice == RelayChoice.Custom ? active : "");
+        RelayChoice choice = active.equals(Relay.DEFAULT_ORIGIN) ? RelayChoice.Npn : RelayChoice.Custom;
+        String custom = saved.optString(OperatorService.CUSTOM_RELAY, choice == RelayChoice.Custom ? active : "");
         uiState.editCustomRelay(custom);
         uiState.setCheckedCustomOrigin(custom);
         uiState.setCustomSharedRoutes(saved.optBoolean("customSharedRoutes", saved.optBoolean("sharedRoutes", true)));
@@ -664,7 +544,7 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             boolean custom = uiState.getRelayChoice() == RelayChoice.Custom;
             String node = relayNode();
             boolean sameNode = (selection.equals(checkedNodeOrigin) && checkedNodeMode && node.equals(checkedNodeId))
-                    || (selection.equals(saved.optString(PhoneRelay.CUSTOM)) && node.equals(saved.optString("customRelayNode")));
+                    || (selection.equals(saved.optString(OperatorService.CUSTOM_RELAY)) && node.equals(saved.optString("customRelayNode")));
             String previous = Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN));
             boolean previouslyVerifiedLegacy = !savedNodeRoutes() && selection.equals(previous);
             boolean sameLegacyWallet = (previouslyVerifiedLegacy || (selection.equals(checkedNodeOrigin) && !checkedNodeMode))
@@ -673,13 +553,11 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             if (custom && (selection.isEmpty() || !selection.equals(uiState.getCheckedCustomOrigin())
                     || (!sameNode && !sameLegacyWallet)))
                 throw new IllegalArgumentException(getString(R.string.ui_check_the_custom_relay_before_applying_it));
-            if (selection.isEmpty()) throw new IllegalArgumentException(getString(R.string.ui_finish_cloudflare_setup_or_choose_another_relay));
+            if (selection.isEmpty()) throw new IllegalArgumentException(getString(R.string.ui_enter_the_public_https_relay_url));
             String relayOrigin = Relay.savedOrigin(selection);
             JSONObject nextSettings = new JSONObject(saved.toString());
-            nextSettings.remove(PhoneRelay.PREVIOUS_WORKER);
-            if (custom) nextSettings.put(PhoneRelay.CUSTOM, relayOrigin).put("customSharedRoutes", uiState.getCustomSharedRoutes())
+            if (custom) nextSettings.put(OperatorService.CUSTOM_RELAY, relayOrigin).put("customSharedRoutes", uiState.getCustomSharedRoutes())
                     .put("customRelayWallet", uiState.getCustomRelayWallet());
-            if (!PhoneRelay.allowed(this, nextSettings, relayOrigin)) throw new IllegalArgumentException(getString(R.string.ui_this_relay_is_not_paired_with_this));
             boolean nodeMode = relayOrigin.equals(checkedNodeOrigin) ? checkedNodeMode : sameNode || !relayOrigin.equals(previous) || savedNodeRoutes();
             nextSettings.put(RelayIdentity.NODE_ROUTES, nodeMode).put(RelayIdentity.NODE, node);
             if (nodeMode) nextSettings.remove(RelayIdentity.LEGACY_PAYER);
@@ -688,7 +566,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             boolean sharedRoutes = custom ? uiState.getCustomSharedRoutes() : relayOrigin.equals(Relay.DEFAULT_ORIGIN)
                 || !relayOrigin.equals(previous) || saved.optBoolean("sharedRoutes", !saved.has("relay"));
             nextSettings.put("relay", relayOrigin).put("sharedRoutes", sharedRoutes).put("relayChoice", uiState.getRelayChoice().name());
-            nextSettings.remove("pendingTunnel");
             SettingsVault.save(prefs, nextSettings);
             saved = nextSettings;
             restoreRelaySelection();
@@ -697,11 +574,9 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 startService(new Intent(this, OperatorService.class).setAction(OperatorService.CHANGE_RELAY)
                     .putExtra(RelayIdentity.NODE_ROUTES, nodeMode).putExtra(RelayIdentity.NODE, node)
                     .putExtra("relay", relayOrigin).putExtra("sharedRoutes", sharedRoutes)
-                    .putExtra(PhoneRelay.APPROVED, saved.optString(PhoneRelay.APPROVED))
                     .putExtra("relayChoice", saved.optString("relayChoice"))
-                    .putExtra(PhoneRelay.PREVIOUS_WORKER, saved.optString(PhoneRelay.PREVIOUS_WORKER))
                     .putExtra("customRelayWallet", saved.optString("customRelayWallet"))
-                    .putExtra(PhoneRelay.CUSTOM, saved.optString(PhoneRelay.CUSTOM)));
+                    .putExtra(OperatorService.CUSTOM_RELAY, saved.optString(OperatorService.CUSTOM_RELAY)));
                 note(getString(R.string.ui_relay_saved_connecting_to) + Uri.parse(relayOrigin).getAuthority() + "…");
             } else note(getString(R.string.ui_relay_saved_it_will_connect_when_you));
         } catch (Exception e) { note(e instanceof IllegalArgumentException ? e.getMessage() : getString(R.string.ui_could_not_apply_the_relay)); }
@@ -719,7 +594,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             }
             String relayOrigin = Relay.savedOrigin(saved.optString("relay", Relay.DEFAULT_ORIGIN));
             boolean sharedRoutes = relayOrigin.equals(Relay.DEFAULT_ORIGIN) || saved.optBoolean("sharedRoutes", !saved.has("relay"));
-            if (!PhoneRelay.allowed(this, saved, relayOrigin)) throw new IllegalArgumentException(getString(R.string.ui_this_relay_is_not_paired_with_this));
             JSONObject nextSettings = new JSONObject(saved.toString());
             String payer = operatorInfo().optString("payer");
             String legacy = RelayIdentity.legacyPayer(saved, new WalletCatalog(this).lastOperator(), payer);
@@ -733,7 +607,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                 secret = Base64.encodeToString(random, Base64.URL_SAFE | Base64.NO_WRAP | Base64.NO_PADDING);
             }
             nextSettings.put("rpcChosen", true)
-                .put("publicPayments", false)
                 .put("relay", relayOrigin).put("sharedRoutes", sharedRoutes)
                 .put("mainnetSchema", 1)
                 .put("rpc", endpoint)
@@ -746,12 +619,10 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             Intent i = new Intent(this, OperatorService.class)
                 .putExtra(RelayIdentity.NODE_ROUTES, legacy.isEmpty()).putExtra(RelayIdentity.NODE, node)
                 .putExtra(RelayIdentity.LEGACY_PAYER, legacy)
-                .putExtra("publicPayments", false)
                 .putExtra("relayChoice", saved.optString("relayChoice"))
-                    .putExtra(PhoneRelay.PREVIOUS_WORKER, saved.optString(PhoneRelay.PREVIOUS_WORKER))
-                    .putExtra("customRelayWallet", saved.optString("customRelayWallet"))
-                    .putExtra(PhoneRelay.CUSTOM, saved.optString(PhoneRelay.CUSTOM))
-                .putExtra("relay", relayOrigin).putExtra(PhoneRelay.APPROVED, saved.optString(PhoneRelay.APPROVED)).putExtra("sharedRoutes", sharedRoutes)
+                .putExtra("customRelayWallet", saved.optString("customRelayWallet"))
+                .putExtra(OperatorService.CUSTOM_RELAY, saved.optString(OperatorService.CUSTOM_RELAY))
+                .putExtra("relay", relayOrigin).putExtra("sharedRoutes", sharedRoutes)
                 .putExtra("rpc", endpoint)
                 .putExtra("config", cfg)
                 .putExtra("expectedPayer", payer).putExtra("token", secret);
@@ -1401,8 +1272,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
                     uiState.setSetupActionNeedsSol(needsSol);
                     boolean showSetup = ok && !pending && !joined && (needsSol || ready);
                     uiState.setRelayNeedsSetup(ok && (upgrade || link.equals("Verify relay")));
-                    if (upgrade && !uiState.getApprovedRelay().isEmpty() && url.startsWith(uiState.getApprovedRelay() + "/"))
-                        uiState.setLegacyPersonalOrigin(uiState.getApprovedRelay());
                     uiState.setSetupActionLabel(uiState.getRelayNeedsSetup() ? getString(R.string.ui_relay_settings) : showSetup ? (needsSol ? getString(R.string.ui_fund_sol) : repair ? getString(R.string.ui_review_setup) : getString(R.string.ui_review_costs)) : "");
 
                     if (resumed && ok && ready && !pending && !joined && autoSetup && !isFinishing()) {
@@ -1442,8 +1311,6 @@ public class MainActivity extends androidx.appcompat.app.AppCompatActivity {
             }
         };
         statusObserver.startWatching();
-        uiState.setHasPersonalSetup(getSharedPreferences("cloudflare-claim", MODE_PRIVATE).contains("protectedSettings"));
-        resumeCloudflareClaim();
         refreshSoon();
     }
 

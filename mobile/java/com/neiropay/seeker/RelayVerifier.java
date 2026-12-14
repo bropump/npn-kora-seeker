@@ -69,7 +69,6 @@ final class RelayVerifier {
     static final class UpgradeRequired extends IllegalStateException {
         UpgradeRequired(String origin) {
             super(origin.equals(Relay.DEFAULT_ORIGIN) ? "NPN relay needs support for device listings. Try again after the relay update."
-                : PhoneRelay.isWorker(origin) ? "Upgrade your Cloudflare Worker in Relay settings before listing."
                 : "Update your custom relay to support device listings before continuing.");
         }
     }
@@ -116,7 +115,6 @@ final class RelayVerifier {
                             reply.optString("requiresLegacyWallet"), node, payer)) return 0;
                     if (needsListingUpgrade(status, reply)) {
                         if (requireDeviceListings) throw new UpgradeRequired(origin);
-                        if (PhoneRelay.isWorker(origin)) throw new LegacyWorker();
                     }
                     return status;
                 } catch (org.json.JSONException malformed) { return 0; }

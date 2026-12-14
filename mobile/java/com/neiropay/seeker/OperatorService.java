@@ -13,15 +13,15 @@ public class OperatorService extends Service {
     static final String RECHECK = "com.neiropay.seeker.RECHECK";
     static final String CHANGE_PRICE_FEED = "com.neiropay.seeker.CHANGE_PRICE_FEED";
     static final String CHANGE_RELAY = "com.neiropay.seeker.CHANGE_RELAY";
-    static final String RELAY_REMOVED = "com.neiropay.seeker.RELAY_REMOVED";
     static final String STOP = "com.neiropay.seeker.STOP";
+    static final String CUSTOM_RELAY = "customRelay";
     static File statusFile(Context c) { return new File(c.getFilesDir(), "status"); }
     static File sessionFile(Context c) { return new File(c.getNoBackupFilesDir(), "operator-session"); }
     static void forget(Context c) { new AtomicFile(sessionFile(c)).delete(); }
     private void saveSession(org.json.JSONObject settings) throws Exception {
         AtomicFile file = new AtomicFile(sessionFile(this)); FileOutputStream stream = file.startWrite();
         try {
-            stream.write(SettingsVault.seal(settings).getBytes(StandardCharsets.UTF_8));
+            stream.write(SettingsVault.seal(settings, SettingsVault.AAD_SESSION).getBytes(StandardCharsets.UTF_8));
             file.finishWrite(stream);
         } catch (Exception e) { file.failWrite(stream); throw e; }
     }
@@ -207,7 +207,6 @@ public class OperatorService extends Service {
         }
     }
 
-    private boolean publicPayments;
     private synchronized void relayStatus(String value) {
         if (stopping && !"Offline".equals(value)) return;
         boolean reconnected = "Connected".equals(value) && !"Connected".equals(connectedState);
@@ -223,30 +222,11 @@ public class OperatorService extends Service {
     }
     private JSONObjectHolder node;
     private static class JSONObjectHolder { final org.json.JSONObject value = new org.json.JSONObject(); }
-    private void dropRevokedRelay() {
-        if (stopping || !PhoneRelay.isWorker(socketOrigin) || PhoneRelay.permitted(this, socketOrigin)
-                || (PhoneRelay.customWorker(relayOrigin) && relayOrigin.equals(checkedCustomOrigin))) return;
-        if (relay != null) { relay.close(); relay = null; }
-        checkedRelay = null;
-        relayOrigin = socketOrigin = Relay.DEFAULT_ORIGIN;
-        sharedRoutes = true;
-        if (node != null && operatorKey != null) {
-            try {
-                node.value.put("url", publicAddress(relayOrigin));
-                writeOperatorInfo();
-            } catch (Exception e) { state("Unable to refresh operator address"); }
-        }
-        if (tls != null && !membership.isShutdown()) {
-            updateRelay(false);
-            membership.execute(this::syncMembership);
-        }
-    }
 
     @SuppressWarnings("unused")
     private synchronized void peerPort(int port) throws Exception {
         if (port == 0) { if (relay != null) { relay.close(); relay = null; } if (tls != null) { tls.close(); tls = null; } return; }
         if (stopping) throw new IOException("Operator stopped");
-        dropRevokedRelay();
         tls = new PeerTls(port);
         node.value.put("pem", tls.pem);
         writeOperatorInfo();
@@ -281,21 +261,17 @@ public class OperatorService extends Service {
     private synchronized void switchRelay(Intent request) {
         if (stopping || request != requestedRelay || operatorKey == null || node == null || tls == null) return;
         try {
-            org.json.JSONObject choice = new org.json.JSONObject().put(PhoneRelay.APPROVED, request.getStringExtra(PhoneRelay.APPROVED))
-                    .put(PhoneRelay.CUSTOM, request.getStringExtra(PhoneRelay.CUSTOM));
-            for (String field : new String[]{"relayChoice",PhoneRelay.PREVIOUS_WORKER,"customRelayWallet",RelayIdentity.NODE})
-                choice.put(field, request.getStringExtra(field));
             String origin = Relay.origin(request.getStringExtra("relay"));
-            String socket = PhoneRelay.transport(this, choice, origin, MainActivity.base58(operatorKey.address));
-            if (!PhoneRelay.allowed(this, choice, origin)) throw new IOException("Unverified relay");
+            String savedNode = request.getStringExtra(RelayIdentity.NODE);
             boolean routes = request.getBooleanExtra("sharedRoutes", true);
             boolean useNode = request.getBooleanExtra(RelayIdentity.NODE_ROUTES, nodeRoutes);
-            RelayIdentity.requireIdentity(choice.optString(RelayIdentity.NODE), identity.id);
-            if (origin.equals(relayOrigin) && socket.equals(socketOrigin) && routes == sharedRoutes && useNode == nodeRoutes) return;
+            RelayIdentity.requireIdentity(savedNode == null ? "" : savedNode, identity.id);
+            if (origin.equals(relayOrigin) && origin.equals(socketOrigin) && routes == sharedRoutes && useNode == nodeRoutes) return;
             checkedRelay = null;
-            if (relay != null && (!socket.equals(socketOrigin) || routes != sharedRoutes || useNode != nodeRoutes)) { relay.close(); relay = null; }
-            socketOrigin = socket;
-            checkedCustomOrigin = choice.optString(PhoneRelay.CUSTOM);
+            if (relay != null && (!origin.equals(socketOrigin) || routes != sharedRoutes || useNode != nodeRoutes)) { relay.close(); relay = null; }
+            socketOrigin = origin;
+            checkedCustomOrigin = request.getStringExtra(CUSTOM_RELAY);
+            if (checkedCustomOrigin == null) checkedCustomOrigin = "";
             relayOrigin = origin;
             sharedRoutes = routes;
             nodeRoutes = useNode;
@@ -320,11 +296,6 @@ public class OperatorService extends Service {
             requestedRelay = intent;
             if (active && !stopping) membership.execute(() -> switchRelay(intent));
             else if (!active) stopSelf();
-            return active ? START_STICKY : START_NOT_STICKY;
-        }
-        if (intent != null && RELAY_REMOVED.equals(intent.getAction())) {
-            synchronized (this) { dropRevokedRelay(); }
-            if (!active) stopSelf();
             return active ? START_STICKY : START_NOT_STICKY;
         }
         if (intent != null && RECHECK.equals(intent.getAction())) {
@@ -354,26 +325,22 @@ public class OperatorService extends Service {
              java.nio.channels.FileLock held = lease.getChannel().lock()) {
             org.json.JSONObject settings;
             if (intent != null && intent.hasExtra("rpc")) {
-                settings = new org.json.JSONObject().put("rpcChosen", true).put("relay", intent.getStringExtra("relay")).put("sharedRoutes", intent.getBooleanExtra("sharedRoutes", false)).put("publicPayments", intent.getBooleanExtra("publicPayments", false));
+                settings = new org.json.JSONObject().put("rpcChosen", true).put("relay", intent.getStringExtra("relay")).put("sharedRoutes", intent.getBooleanExtra("sharedRoutes", false));
                 if (intent.hasExtra(RelayIdentity.NODE_ROUTES)) settings.put(RelayIdentity.NODE_ROUTES, intent.getBooleanExtra(RelayIdentity.NODE_ROUTES, false));
-                for (String name : new String[]{"rpc", "config", "token", "expectedPayer", PhoneRelay.APPROVED, PhoneRelay.CUSTOM, "relayChoice", PhoneRelay.PREVIOUS_WORKER, "customRelayWallet",RelayIdentity.NODE,RelayIdentity.LEGACY_PAYER}) settings.put(name, intent.getStringExtra(name));
+                for (String name : new String[]{"rpc", "config", "token", "expectedPayer", CUSTOM_RELAY, "relayChoice", "customRelayWallet", RelayIdentity.NODE, RelayIdentity.LEGACY_PAYER}) settings.put(name, intent.getStringExtra(name));
                 synchronized (this) { if (stopping) return; saveSession(settings); }
             } else {
                 byte[] encrypted = new AtomicFile(sessionFile(this)).readFully();
-                settings = SettingsVault.open(new String(encrypted, StandardCharsets.UTF_8));
+                settings = SettingsVault.open(new String(encrypted, StandardCharsets.UTF_8), SettingsVault.AAD_SESSION);
                 org.json.JSONObject chosen = SettingsVault.load(getSharedPreferences("settings", MODE_PRIVATE));
                 if (chosen.has("mainnetSchema") || chosen.has("rpc")) {
                     settings.put("rpc", ProviderRpc.savedUrl(chosen.optString("rpc"), chosen.optBoolean("rpcChosen")));
                     settings.put("rpcChosen", true);
                 }
-                PhoneRelay.discardUnverified(this, chosen);
                 if (chosen.has("relayChoice")) {
-                    for (String field : new String[]{"relay","sharedRoutes",PhoneRelay.APPROVED,PhoneRelay.CUSTOM,"relayChoice",PhoneRelay.PREVIOUS_WORKER,"customRelayWallet",RelayIdentity.NODE_ROUTES,RelayIdentity.NODE,RelayIdentity.LEGACY_PAYER})
+                    for (String field : new String[]{"relay", "sharedRoutes", CUSTOM_RELAY, "relayChoice", "customRelayWallet", RelayIdentity.NODE_ROUTES, RelayIdentity.NODE, RelayIdentity.LEGACY_PAYER})
                         settings.put(field, chosen.opt(field));
                 }
-            }
-            if (PhoneRelay.discardUnverified(this, settings)) {
-                synchronized (this) { if (stopping) return; saveSession(settings); }
             }
             rpc = ProviderRpc.savedUrl(settings.optString("rpc"), settings.optBoolean("rpcChosen"));
             if (rpc.isEmpty()) throw new IllegalArgumentException(ProviderRpc.REQUIRED);
@@ -411,23 +378,17 @@ public class OperatorService extends Service {
             node = new JSONObjectHolder();
             node.value.put("node", identity.id);
             node.value.put("payer", MainActivity.base58(key.address)).put("storage", key.protection).put("genesis", OperatorKey.MAINNET);
-            checkedCustomOrigin = settings.optString(PhoneRelay.CUSTOM);
+            checkedCustomOrigin = settings.optString(CUSTOM_RELAY);
             String selected = settings.optString("relay", Relay.DEFAULT_ORIGIN); relayOrigin = Relay.savedOrigin(selected);
-            socketOrigin = PhoneRelay.transport(this, settings, relayOrigin, payer);
-            sharedRoutes = Relay.DEFAULT_ORIGIN.equals(relayOrigin) || settings.optBoolean("sharedRoutes", false); publicPayments = settings.optBoolean("publicPayments", false); node.value.put("publicPayments", publicPayments); operatorKey = key; peerToken = token;
+            socketOrigin = relayOrigin;
+            sharedRoutes = Relay.DEFAULT_ORIGIN.equals(relayOrigin) || settings.optBoolean("sharedRoutes", false);
+            operatorKey = key; peerToken = token;
             if (!relayOrigin.isEmpty()) node.value.put("url", publicAddress(relayOrigin));
-            java.util.concurrent.atomic.AtomicBoolean cacheFailed = new java.util.concurrent.atomic.AtomicBoolean();
-            try (OperatorRedis cache = OperatorRedis.start(this, () -> {
-                cacheFailed.set(true);
-                Engine.stop();
-            })) {
-                if (stopping) return;
-                String result = Engine.run(this, settings.getString("config"), rpc, OperatorKey.MAINNET,
-                        key, key.address, token, new ListingRecord(identity.id, payer, "").seed, cache.endpoint());
-                if (cacheFailed.get()) throw new IllegalStateException("Redis stopped repeatedly. Restart the operator.");
-                if (!stopping) throw new IllegalStateException(result == null || result.isEmpty()
-                        ? "Kora exited" : result.replace(cache.endpoint(), "[private]"));
-            }
+            if (stopping) return;
+            String result = Engine.run(this, settings.getString("config"), rpc, OperatorKey.MAINNET,
+                    key, key.address, token, new ListingRecord(identity.id, payer, "").seed);
+            if (!stopping) throw new IllegalStateException(result == null || result.isEmpty()
+                    ? "Kora exited" : result);
         } catch (Throwable failure) {
             if (!stopping) {
                 String message = failure.getMessage();

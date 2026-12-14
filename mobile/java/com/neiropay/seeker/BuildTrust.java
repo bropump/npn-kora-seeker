@@ -54,7 +54,7 @@ public final class BuildTrust {
     public static boolean isOfficialRelease(Context ctx) {
         if (ctx == null || !BuildConfig.OFFICIAL_PACKAGE_ID.equals(ctx.getPackageName())) return false;
         String expected = BuildConfig.OFFICIAL_SIGNER_SHA256;
-        if (expected == null || expected.isEmpty()) return true;
+        if (expected == null || expected.isEmpty()) return false;
         String actual = apkSignerSha256(ctx);
         return !actual.isEmpty() && actual.equalsIgnoreCase(expected);
     }

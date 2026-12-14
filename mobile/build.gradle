@@ -13,7 +13,7 @@ if (!(rawAppId ==~ /^[a-zA-Z][a-zA-Z0-9_]*(\.[a-zA-Z][a-zA-Z0-9_]*)+$/)) {
     throw new GradleException("Invalid npnApplicationId / NPN_APPLICATION_ID: '${rawAppId}'")
 }
 
-def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '62').toString().trim()
+def rawVersionCode = (findProperty('npnVersionCode') ?: System.getenv('NPN_VERSION_CODE') ?: '63').toString().trim()
 int appVersionCode
 try {
     appVersionCode = Integer.parseInt(rawVersionCode)
@@ -24,7 +24,7 @@ if (appVersionCode <= 0) {
     throw new GradleException("Invalid npnVersionCode / NPN_VERSION_CODE (must be > 0): '${rawVersionCode}'")
 }
 
-def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.30.2').toString().trim()
+def appVersionName = (findProperty('npnVersionName') ?: System.getenv('NPN_VERSION_NAME') ?: '0.31.0').toString().trim()
 if (appVersionName.isEmpty() || appVersionName.contains('"') || appVersionName.contains('\n') || appVersionName.contains('\r')) {
     throw new GradleException("Invalid npnVersionName / NPN_VERSION_NAME: '${appVersionName}'")
 }
@@ -87,7 +87,7 @@ def koraVersion = koraLock.group(1)
 
 android {
     namespace 'com.neiropay.seeker'
-    compileSdk 37
+    compileSdk 36
     defaultConfig {
         applicationId rawAppId
         manifestPlaceholders = [npnAppLabel: "NPN Kora"]
@@ -114,9 +114,12 @@ android {
     buildTypes {
         debug {
             applicationIdSuffix ".uicheck"
-            manifestPlaceholders = [npnAppLabel: rawAppId.endsWith('.redisqa') ? 'NPN Redis Test' : 'NPN Kora Test']
+            manifestPlaceholders = [npnAppLabel: 'NPN Kora Test']
         }
         release {
+            minifyEnabled true
+            shrinkResources true
+            proguardFiles getDefaultProguardFile('proguard-android-optimize.txt'), 'proguard-rules.pro'
             if (hasReleaseSigning) {
                 signingConfig signingConfigs.release
             }
@@ -141,7 +144,7 @@ android {
         targetCompatibility JavaVersion.VERSION_17
     }
     packaging {
-        jniLibs { useLegacyPackaging true; keepDebugSymbols += ['**/libneiro_seeker.so', '**/libnpn_redis.so'] }
+        jniLibs { useLegacyPackaging false }
         resources.excludes += ['META-INF/INDEX.LIST']
     }
 }
@@ -156,14 +159,5 @@ dependencies {
     implementation 'com.google.android.material:material:1.14.0'
     implementation fileTree(dir: '../jars', include: ['*.jar'], exclude: ['kotlin.jar'])
     implementation 'androidx.activity:activity-compose:1.13.0'
-    implementation 'androidx.compose.material3:material3:1.5.0'
+    implementation 'androidx.compose.material3:material3:1.4.0'
 }
-
-// Keep the server in the package manager's read-only native library directory.
-// Gradle tracks the patch and build script even on a --skip-native APK build.
-def operatorRedis = tasks.register("buildOperatorRedis", Exec) {
-    inputs.files("redis/build.sh", "redis/android.patch", "assets/Redis-LICENSE.txt")
-    outputs.file("build/native-libs/arm64-v8a/libnpn_redis.so")
-    commandLine "bash", "redis/build.sh"
-}
-tasks.named("preBuild").configure { dependsOn(operatorRedis) }

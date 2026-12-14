@@ -1,3 +1,19 @@
+diff --git a/crates/lib/Cargo.toml b/crates/lib/Cargo.toml
+index 870ab42..5b9cb7e 100644
+--- a/crates/lib/Cargo.toml
++++ b/crates/lib/Cargo.toml
+@@ -50,8 +50,10 @@ spl-token-metadata-interface = { workspace = true }
+ spl-token-group-interface = { workspace = true }
+ spl-associated-token-account-interface = { workspace = true }
+ solana-keychain = { version = "=2.1.0-beta.2", default-features = false, features = [
+-    "all",
+     "sdk-v4",
++    "memory",
++    "privy",
++    "gcp_kms",
+ ] }
+ deadpool-redis = { workspace = true }
+ jsonrpsee = { workspace = true }
 diff --git a/crates/lib/src/admin/token_util.rs b/crates/lib/src/admin/token_util.rs
 index 03ade10..b26e7ea 100644
 --- a/crates/lib/src/admin/token_util.rs
@@ -41,6 +57,861 @@ index b54a18c..6bd2624 100644
          fee_payer: &Pubkey,
          rpc_client: &RpcClient,
          config: &Config,
+diff --git a/crates/lib/src/cache.rs b/crates/lib/src/cache.rs
+index 625ea72..b0ff6c6 100644
+--- a/crates/lib/src/cache.rs
++++ b/crates/lib/src/cache.rs
+@@ -4,7 +4,12 @@ use serde::{Deserialize, Serialize};
+ use solana_client::nonblocking::rpc_client::RpcClient;
+ use solana_commitment_config::CommitmentConfig;
+ use solana_sdk::{account::Account, hash::Hash, pubkey::Pubkey};
+-use std::{collections::HashMap, str::FromStr, sync::Arc, time::Duration};
++use std::{
++    collections::HashMap,
++    str::FromStr,
++    sync::{Arc, RwLock},
++    time::{Duration, Instant},
++};
+ use tokio::sync::{Mutex, OnceCell};
+ 
+ use crate::{
+@@ -35,7 +40,183 @@ const PRICE_ORACLE_MAX_RETRIES: u32 = 3;
+ /// Base delay for the price oracle retry loop.
+ const PRICE_ORACLE_BASE_DELAY: Duration = Duration::from_secs(1);
+ 
+-static CACHE_POOL: OnceCell<Option<Pool>> = OnceCell::const_new();
++/// Maximum entries held in the bounded in-process memory cache.
++const MEMORY_CACHE_MAX_ENTRIES: usize = 2048;
++
++struct MemoryEntry {
++    value: String,
++    expires_at: Instant,
++}
++
++/// Bounded, thread-safe in-process TTL cache backed by `std::sync::RwLock<HashMap<..>>`.
++/// Used automatically when `[kora.cache] enabled = true` and `url` is unset, empty, or `"memory://"`.
++struct InProcessCache {
++    entries: RwLock<HashMap<String, MemoryEntry>>,
++    max_entries: usize,
++}
++
++impl InProcessCache {
++    fn new(max_entries: usize) -> Self {
++        Self { entries: RwLock::new(HashMap::new()), max_entries: max_entries.max(1) }
++    }
++
++    fn get(&self, key: &str) -> Option<String> {
++        let now = Instant::now();
++        let guard = self.entries.read().unwrap_or_else(|e| e.into_inner());
++        guard.get(key).filter(|entry| entry.expires_at > now).map(|entry| entry.value.clone())
++    }
++
++    fn mget(&self, keys: &[String]) -> Vec<Option<String>> {
++        let now = Instant::now();
++        let guard = self.entries.read().unwrap_or_else(|e| e.into_inner());
++        keys.iter()
++            .map(|key| {
++                guard
++                    .get(key)
++                    .filter(|entry| entry.expires_at > now)
++                    .map(|entry| entry.value.clone())
++            })
++            .collect()
++    }
++
++    fn insert_locked(
++        map: &mut HashMap<String, MemoryEntry>,
++        max_entries: usize,
++        key: String,
++        value: String,
++        ttl_seconds: u64,
++        now: Instant,
++    ) {
++        if ttl_seconds == 0 {
++            map.remove(&key);
++            return;
++        }
++        if map.len() >= max_entries && !map.contains_key(&key) {
++            map.retain(|_, entry| entry.expires_at > now);
++            while map.len() >= max_entries {
++                let Some(oldest_key) = map
++                    .iter()
++                    .min_by_key(|(_, entry)| entry.expires_at)
++                    .map(|(k, _)| k.clone())
++                else {
++                    break;
++                };
++                map.remove(&oldest_key);
++            }
++        }
++        map.insert(key, MemoryEntry { value, expires_at: now + Duration::from_secs(ttl_seconds) });
++    }
++
++    fn set_ex(&self, key: String, value: String, ttl_seconds: u64) {
++        let now = Instant::now();
++        let mut guard = self.entries.write().unwrap_or_else(|e| e.into_inner());
++        Self::insert_locked(&mut guard, self.max_entries, key, value, ttl_seconds, now);
++    }
++
++    fn set_many_ex(&self, items: Vec<(String, String)>, ttl_seconds: u64) {
++        if items.is_empty() {
++            return;
++        }
++        let now = Instant::now();
++        let mut guard = self.entries.write().unwrap_or_else(|e| e.into_inner());
++        for (key, value) in items {
++            Self::insert_locked(&mut guard, self.max_entries, key, value, ttl_seconds, now);
++        }
++    }
++}
++
++enum CacheBackend {
++    Redis(Pool),
++    Memory(InProcessCache),
++}
++
++impl CacheBackend {
++    async fn get(&self, key: &str) -> Result<Option<String>, KoraError> {
++        match self {
++            CacheBackend::Memory(cache) => Ok(cache.get(key)),
++            CacheBackend::Redis(pool) => {
++                let mut conn = CacheUtil::get_connection(pool).await?;
++                conn.get(key).await.map_err(|e| {
++                    KoraError::InternalServerError(format!(
++                        "Failed to get from cache: {}",
++                        sanitize_error!(e)
++                    ))
++                })
++            }
++        }
++    }
++
++    async fn mget(&self, keys: &[String]) -> Result<Vec<Option<String>>, KoraError> {
++        match self {
++            CacheBackend::Memory(cache) => Ok(cache.mget(keys)),
++            CacheBackend::Redis(pool) => {
++                let mut conn = CacheUtil::get_connection(pool).await?;
++                conn.mget(keys).await.map_err(|e| {
++                    KoraError::InternalServerError(format!(
++                        "Failed to get keys from cache: {}",
++                        sanitize_error!(e)
++                    ))
++                })
++            }
++        }
++    }
++
++    async fn set_ex(&self, key: String, value: String, ttl_seconds: u64) -> Result<(), KoraError> {
++        match self {
++            CacheBackend::Memory(cache) => {
++                cache.set_ex(key, value, ttl_seconds);
++                Ok(())
++            }
++            CacheBackend::Redis(pool) => {
++                let mut conn = CacheUtil::get_connection(pool).await?;
++                conn.set_ex::<_, _, ()>(&key, value, ttl_seconds).await.map_err(|e| {
++                    KoraError::InternalServerError(format!(
++                        "Failed to set cache data: {}",
++                        sanitize_error!(e)
++                    ))
++                })
++            }
++        }
++    }
++
++    async fn set_many_ex(
++        &self,
++        items: Vec<(String, String)>,
++        ttl_seconds: u64,
++    ) -> Result<(), KoraError> {
++        if items.is_empty() {
++            return Ok(());
++        }
++        match self {
++            CacheBackend::Memory(cache) => {
++                cache.set_many_ex(items, ttl_seconds);
++                Ok(())
++            }
++            CacheBackend::Redis(pool) => {
++                let mut conn = CacheUtil::get_connection(pool).await?;
++                let mut pipe = redis::pipe();
++                for (key, value) in items {
++                    pipe.set_ex(&key, value, ttl_seconds);
++                }
++                pipe.query_async::<()>(&mut conn).await.map_err(|e| {
++                    KoraError::InternalServerError(format!(
++                        "Failed to cache items in batch: {}",
++                        sanitize_error!(e)
++                    ))
++                })
++            }
++        }
++    }
++}
++
++pub(crate) fn is_memory_url(url: Option<&str>) -> bool {
++    match url.map(str::trim) {
++        None | Some("") => true,
++        Some(u) => u.eq_ignore_ascii_case("memory://"),
++    }
++}
++
++static CACHE_POOL: OnceCell<Option<CacheBackend>> = OnceCell::const_new();
+ static CLUSTER_NAMESPACE: OnceCell<String> = OnceCell::const_new();
+ 
+ /// Process-wide price oracle. Held as an `Arc` so the inner `reqwest::Client`
+@@ -69,33 +250,37 @@ impl CacheUtil {
+ 
+         #[allow(clippy::needless_borrow)]
+         let pool = if CacheUtil::is_cache_enabled(&config) {
+-            let redis_url = config.kora.cache.resolved_url().ok_or(KoraError::ConfigError(
+-                "Redis URL is required when cache is enabled. Set the url in config or the \
+-                 KORA_REDIS_URL environment variable."
+-                    .to_string(),
+-            ))?;
+-
+-            let cfg = deadpool_redis::Config::from_url(&redis_url);
+-            let pool = cfg.create_pool(Some(Runtime::Tokio1)).map_err(|e| {
+-                KoraError::InternalServerError(format!(
+-                    "Failed to create cache pool: {}",
+-                    sanitize_error!(e)
+-                ))
+-            })?;
++            let resolved_url = config.kora.cache.resolved_url();
++            let backend = if is_memory_url(resolved_url.as_deref()) {
++                log::info!("In-process memory cache initialized (max {} entries)", MEMORY_CACHE_MAX_ENTRIES);
++                CacheBackend::Memory(InProcessCache::new(MEMORY_CACHE_MAX_ENTRIES))
++            } else {
++                let redis_url = resolved_url.unwrap();
++                let cfg = deadpool_redis::Config::from_url(&redis_url);
++                let pool = cfg.create_pool(Some(Runtime::Tokio1)).map_err(|e| {
++                    KoraError::InternalServerError(format!(
++                        "Failed to create cache pool: {}",
++                        sanitize_error!(e)
++                    ))
++                })?;
+ 
+-            let mut conn = pool.get().await.map_err(|e| {
+-                KoraError::InternalServerError(format!(
+-                    "Failed to connect to cache: {}",
+-                    sanitize_error!(e)
+-                ))
+-            })?;
++                let mut conn = pool.get().await.map_err(|e| {
++                    KoraError::InternalServerError(format!(
++                        "Failed to connect to cache: {}",
++                        sanitize_error!(e)
++                    ))
++                })?;
+ 
+-            let _: Option<String> = conn.get("__connection_test__").await.map_err(|e| {
+-                KoraError::InternalServerError(format!(
+-                    "Cache connection test failed: {}",
+-                    sanitize_error!(e)
+-                ))
+-            })?;
++                let _: Option<String> = conn.get("__connection_test__").await.map_err(|e| {
++                    KoraError::InternalServerError(format!(
++                        "Cache connection test failed: {}",
++                        sanitize_error!(e)
++                    ))
++                })?;
++
++                log::info!("Redis cache initialized successfully");
++                CacheBackend::Redis(pool)
++            };
+ 
+             let genesis_hash = rpc_client.get_genesis_hash().await.map_err(|e| {
+                 KoraError::RpcError(format!(
+@@ -107,11 +292,9 @@ impl CacheUtil {
+                 KoraError::InternalServerError("Cache namespace already initialized".to_string())
+             })?;
+ 
+-            log::info!("Cache initialized successfully");
+-
+-            Some(pool)
++            Some(backend)
+         } else {
+-            log::info!("Cache disabled or no URL configured");
++            log::info!("Cache disabled");
+             None
+         };
+ 
+@@ -157,15 +340,11 @@ impl CacheUtil {
+         })
+     }
+ 
+-    async fn get_from_cache(pool: &Pool, key: &str) -> Result<Option<CachedAccount>, KoraError> {
+-        let mut conn = Self::get_connection(pool).await?;
+-
+-        let cached_data: Option<String> = conn.get(key).await.map_err(|e| {
+-            KoraError::InternalServerError(format!(
+-                "Failed to get from cache: {}",
+-                sanitize_error!(e)
+-            ))
+-        })?;
++    async fn get_from_cache(
++        backend: &CacheBackend,
++        key: &str,
++    ) -> Result<Option<CachedAccount>, KoraError> {
++        let cached_data = backend.get(key).await?;
+ 
+         match cached_data {
+             Some(data) => {
+@@ -183,7 +362,7 @@ impl CacheUtil {
+     async fn get_account_from_rpc_and_cache(
+         rpc_client: &RpcClient,
+         pubkey: &Pubkey,
+-        pool: &Pool,
++        backend: &CacheBackend,
+         ttl: u64,
+     ) -> Result<Account, KoraError> {
+         let account = Self::get_account_from_rpc(rpc_client, pubkey).await?;
+@@ -192,7 +371,7 @@ impl CacheUtil {
+         let cached_account =
+             CachedAccount { account: account.clone(), cached_at: chrono::Utc::now().timestamp() };
+ 
+-        if let Err(e) = Self::set_in_cache(pool, &cache_key, &cached_account, ttl).await {
++        if let Err(e) = Self::set_in_cache(backend, &cache_key, &cached_account, ttl).await {
+             log::warn!("Failed to cache account {pubkey}: {e}");
+             // Don't fail the request if caching fails
+         }
+@@ -201,13 +380,11 @@ impl CacheUtil {
+     }
+ 
+     async fn set_in_cache(
+-        pool: &Pool,
++        backend: &CacheBackend,
+         key: &str,
+         data: &CachedAccount,
+         ttl_seconds: u64,
+     ) -> Result<(), KoraError> {
+-        let mut conn = Self::get_connection(pool).await?;
+-
+         let serialized = serde_json::to_string(data).map_err(|e| {
+             KoraError::InternalServerError(format!(
+                 "Failed to serialize cache data: {}",
+@@ -215,21 +392,14 @@ impl CacheUtil {
+             ))
+         })?;
+ 
+-        conn.set_ex::<_, _, ()>(key, serialized, ttl_seconds).await.map_err(|e| {
+-            KoraError::InternalServerError(format!(
+-                "Failed to set cache data: {}",
+-                sanitize_error!(e)
+-            ))
+-        })?;
+-
+-        Ok(())
++        backend.set_ex(key.to_string(), serialized, ttl_seconds).await
+     }
+ 
+     fn is_cache_enabled(config: &Config) -> bool {
+-        config.kora.cache.enabled && config.kora.cache.resolved_url().is_some()
++        config.kora.cache.enabled
+     }
+ 
+-    fn pool(config: &Config) -> Option<&'static Pool> {
++    fn pool(config: &Config) -> Option<&'static CacheBackend> {
+         if !Self::is_cache_enabled(config) {
+             return None;
+         }
+@@ -316,16 +486,8 @@ impl CacheUtil {
+         Ok(blockhash)
+     }
+ 
+-    async fn get_blockhash_from_cache(pool: &Pool) -> Result<Option<Hash>, KoraError> {
+-        let mut conn = Self::get_connection(pool).await?;
+-
+-        let cached: Option<String> =
+-            conn.get(Self::namespaced(BLOCKHASH_CACHE_KEY.to_string())).await.map_err(|e| {
+-                KoraError::InternalServerError(format!(
+-                    "Failed to get blockhash from cache: {}",
+-                    sanitize_error!(e)
+-                ))
+-            })?;
++    async fn get_blockhash_from_cache(backend: &CacheBackend) -> Result<Option<Hash>, KoraError> {
++        let cached = backend.get(&Self::namespaced(BLOCKHASH_CACHE_KEY.to_string())).await?;
+ 
+         match cached {
+             Some(s) => {
+@@ -338,23 +500,14 @@ impl CacheUtil {
+         }
+     }
+ 
+-    async fn set_blockhash_in_cache(pool: &Pool, hash: &Hash) -> Result<(), KoraError> {
+-        let mut conn = Self::get_connection(pool).await?;
+-
+-        conn.set_ex::<_, _, ()>(
+-            Self::namespaced(BLOCKHASH_CACHE_KEY.to_string()),
+-            hash.to_string(),
+-            BLOCKHASH_TTL,
+-        )
+-        .await
+-        .map_err(|e| {
+-            KoraError::InternalServerError(format!(
+-                "Failed to set blockhash in cache: {}",
+-                sanitize_error!(e)
+-            ))
+-        })?;
+-
+-        Ok(())
++    async fn set_blockhash_in_cache(backend: &CacheBackend, hash: &Hash) -> Result<(), KoraError> {
++        backend
++            .set_ex(
++                Self::namespaced(BLOCKHASH_CACHE_KEY.to_string()),
++                hash.to_string(),
++                BLOCKHASH_TTL,
++            )
++            .await
+     }
+ 
+     /// Cache key for a token price. Includes the `PriceSource` so entries
+@@ -416,23 +569,15 @@ impl CacheUtil {
+     /// fresh price instead of letting downstream staleness validation reject
+     /// the request.
+     async fn get_prices_from_cache(
+-        pool: &Pool,
++        backend: &CacheBackend,
+         source: &PriceSource,
+         mint_addresses: &[String],
+         min_fresh_block_id: Option<u64>,
+     ) -> Result<(HashMap<String, TokenPrice>, Vec<String>), KoraError> {
+-        let mut conn = Self::get_connection(pool).await?;
+-
+         let keys: Vec<String> =
+             mint_addresses.iter().map(|m| Self::get_price_key(m, source)).collect();
+ 
+-        // MGET returns Vec<Option<String>> aligned with the input keys.
+-        let raw: Vec<Option<String>> = conn.mget(&keys).await.map_err(|e| {
+-            KoraError::InternalServerError(format!(
+-                "Failed to get prices from cache: {}",
+-                sanitize_error!(e)
+-            ))
+-        })?;
++        let raw: Vec<Option<String>> = backend.mget(&keys).await?;
+ 
+         let mut hits = HashMap::new();
+         let mut misses = Vec::new();
+@@ -458,7 +603,7 @@ impl CacheUtil {
+     }
+ 
+     async fn set_prices_in_cache(
+-        pool: &Pool,
++        backend: &CacheBackend,
+         source: &PriceSource,
+         prices: &HashMap<String, TokenPrice>,
+         ttl: u64,
+@@ -467,9 +612,7 @@ impl CacheUtil {
+             return Ok(());
+         }
+ 
+-        let mut conn = Self::get_connection(pool).await?;
+-        let mut pipe = redis::pipe();
+-
++        let mut items = Vec::with_capacity(prices.len());
+         for (mint, price) in prices {
+             let serialized = match serde_json::to_string(price) {
+                 Ok(s) => s,
+@@ -478,11 +621,10 @@ impl CacheUtil {
+                     continue;
+                 }
+             };
+-            let key = Self::get_price_key(mint, source);
+-            pipe.set_ex(&key, serialized, ttl);
++            items.push((Self::get_price_key(mint, source), serialized));
+         }
+ 
+-        if let Err(e) = pipe.query_async::<()>(&mut conn).await {
++        if let Err(e) = backend.set_many_ex(items, ttl).await {
+             log::warn!("Failed to cache prices in batch: {}", sanitize_error!(e));
+         }
+ 
+@@ -586,7 +728,7 @@ impl CacheUtil {
+     /// requests that lost the race read whatever the leader just wrote.
+     async fn fetch_misses_with_singleflight(
+         config: &Config,
+-        pool: &Pool,
++        pool: &CacheBackend,
+         misses: Vec<String>,
+         min_fresh_block_id: Option<u64>,
+     ) -> Result<HashMap<String, TokenPrice>, KoraError> {
+@@ -662,7 +804,7 @@ impl CacheUtil {
+             .collect()
+     }
+ 
+-    /// Get multiple accounts, using Redis cache when available.
++    /// Get multiple accounts, using cache (in-process memory or Redis) when available.
+     pub async fn get_multiple_accounts(
+         config: &Config,
+         rpc_client: &RpcClient,
+@@ -672,23 +814,12 @@ impl CacheUtil {
+             return Ok(vec![]);
+         }
+ 
+-        let Some(pool) = Self::pool(config) else {
++        let Some(backend) = Self::pool(config) else {
+             return Self::get_multiple_accounts_from_rpc(rpc_client, pubkeys).await;
+         };
+ 
+-        let mut conn = match Self::get_connection(pool).await {
+-            Ok(c) => c,
+-            Err(e) => {
+-                log::warn!(
+-                    "Failed to get cache connection, falling back to RPC: {}",
+-                    sanitize_error!(e)
+-                );
+-                return Self::get_multiple_accounts_from_rpc(rpc_client, pubkeys).await;
+-            }
+-        };
+-
+         let keys: Vec<String> = pubkeys.iter().map(Self::get_account_key).collect();
+-        let raw: Vec<Option<String>> = match conn.mget(&keys).await {
++        let raw: Vec<Option<String>> = match backend.mget(&keys).await {
+             Ok(r) => r,
+             Err(e) => {
+                 log::warn!("Failed to get multiple accounts from cache: {}", sanitize_error!(e));
+@@ -729,8 +860,7 @@ impl CacheUtil {
+             let miss_pubkeys: Vec<Pubkey> = misses.iter().map(|(_, pk)| *pk).collect();
+             let accounts_opt = rpc_client.get_multiple_accounts(&miss_pubkeys).await?;
+ 
+-            let mut pipe = redis::pipe();
+-            let mut has_pipe_ops = false;
++            let mut to_cache: Vec<(String, String)> = Vec::new();
+             let mut pending_error = None;
+ 
+             for (miss_idx, acc_opt) in accounts_opt.into_iter().enumerate() {
+@@ -742,12 +872,7 @@ impl CacheUtil {
+                             CachedAccount { account: acc, cached_at: current_time };
+                         match serde_json::to_string(&cached_account) {
+                             Ok(serialized) => {
+-                                pipe.set_ex(
+-                                    &keys[orig_idx],
+-                                    serialized,
+-                                    config.kora.cache.account_ttl,
+-                                );
+-                                has_pipe_ops = true;
++                                to_cache.push((keys[orig_idx].clone(), serialized));
+                             }
+                             Err(e) => {
+                                 log::warn!(
+@@ -766,8 +891,10 @@ impl CacheUtil {
+                 }
+             }
+ 
+-            if has_pipe_ops {
+-                if let Err(e) = pipe.query_async::<()>(&mut conn).await {
++            if !to_cache.is_empty() {
++                if let Err(e) =
++                    backend.set_many_ex(to_cache, config.kora.cache.account_ttl).await
++                {
+                     log::warn!("Failed to cache accounts in batch: {}", sanitize_error!(e));
+                 }
+             }
+@@ -827,7 +954,8 @@ mod tests {
+             .build_and_setup();
+ 
+         let config = get_config().unwrap();
+-        assert!(!CacheUtil::is_cache_enabled(&config));
++        assert!(CacheUtil::is_cache_enabled(&config));
++        assert!(is_memory_url(config.kora.cache.resolved_url().as_deref()));
+     }
+ 
+     #[tokio::test]
+@@ -1069,7 +1197,10 @@ mod tests {
+         let _ = CacheUtil::init(&rpc_client).await;
+         let config = get_config().unwrap();
+ 
+-        let pool = CACHE_POOL.get().unwrap().as_ref().unwrap();
++        let backend = CACHE_POOL.get().unwrap().as_ref().unwrap();
++        let CacheBackend::Redis(pool) = backend else {
++            panic!("Expected Redis cache backend");
++        };
+         let pubkey1 = Pubkey::new_unique();
+         let pubkey2 = Pubkey::new_unique();
+ 
+@@ -1079,10 +1210,10 @@ mod tests {
+         let cached1 = CachedAccount { account: acc1.clone(), cached_at: Utc::now().timestamp() };
+         let cached2 = CachedAccount { account: acc2.clone(), cached_at: Utc::now().timestamp() };
+ 
+-        CacheUtil::set_in_cache(pool, &CacheUtil::get_account_key(&pubkey1), &cached1, 60)
++        CacheUtil::set_in_cache(backend, &CacheUtil::get_account_key(&pubkey1), &cached1, 60)
+             .await
+             .unwrap();
+-        CacheUtil::set_in_cache(pool, &CacheUtil::get_account_key(&pubkey2), &cached2, 60)
++        CacheUtil::set_in_cache(backend, &CacheUtil::get_account_key(&pubkey2), &cached2, 60)
+             .await
+             .unwrap();
+ 
+@@ -1127,7 +1258,10 @@ mod tests {
+         let _ = CacheUtil::init(&rpc_client).await;
+         let config = get_config().unwrap();
+ 
+-        let pool = CACHE_POOL.get().unwrap().as_ref().unwrap();
++        let backend = CACHE_POOL.get().unwrap().as_ref().unwrap();
++        let CacheBackend::Redis(pool) = backend else {
++            panic!("Expected Redis cache backend");
++        };
+         let pubkey1 = Pubkey::new_unique(); // cached
+         let pubkey2 = Pubkey::new_unique(); // miss
+ 
+@@ -1136,7 +1270,7 @@ mod tests {
+ 
+         let cached1 = CachedAccount { account: acc1.clone(), cached_at: Utc::now().timestamp() };
+ 
+-        CacheUtil::set_in_cache(pool, &CacheUtil::get_account_key(&pubkey1), &cached1, 60)
++        CacheUtil::set_in_cache(backend, &CacheUtil::get_account_key(&pubkey1), &cached1, 60)
+             .await
+             .unwrap();
+ 
+@@ -1170,4 +1304,247 @@ mod tests {
+             .await
+             .unwrap();
+     }
++
++    #[test]
++    fn test_in_process_cache_eviction_and_ttl() {
++        let cache = InProcessCache::new(3);
++        cache.set_ex("a".to_string(), "1".to_string(), 60);
++        cache.set_ex("b".to_string(), "2".to_string(), 60);
++        cache.set_ex("c".to_string(), "3".to_string(), 60);
++        assert_eq!(cache.get("a").as_deref(), Some("1"));
++        assert_eq!(
++            cache.mget(&["a".to_string(), "b".to_string(), "missing".to_string()]),
++            vec![Some("1".to_string()), Some("2".to_string()), None]
++        );
++        // Inserting a 4th key evicts the earliest-expiring entry so size stays bounded at 3.
++        cache.set_ex("d".to_string(), "4".to_string(), 120);
++        let guard = cache.entries.read().unwrap();
++        assert_eq!(guard.len(), 3);
++        assert!(guard.contains_key("d"));
++        drop(guard);
++        // Zero TTL removes / does not retain entry.
++        cache.set_ex("d".to_string(), "4".to_string(), 0);
++        assert_eq!(cache.get("d"), None);
++    }
++
++    /// Starts a local counting mock Solana JSON-RPC HTTP server and returns (url, total_calls, per_method_counts).
++    async fn start_counting_mock_rpc(
++        genesis: Hash,
++        blockhash: Hash,
++        accounts: HashMap<String, Account>,
++    ) -> (
++        String,
++        Arc<std::sync::atomic::AtomicUsize>,
++        Arc<std::sync::Mutex<HashMap<String, usize>>>,
++        tokio::task::JoinHandle<()>,
++    ) {
++        use base64::{engine::general_purpose::STANDARD, Engine as _};
++        use std::sync::atomic::{AtomicUsize, Ordering};
++        use tokio::io::{AsyncReadExt, AsyncWriteExt};
++        use tokio::net::TcpListener;
++
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let total = Arc::new(AtomicUsize::new(0));
++        let per_method: Arc<std::sync::Mutex<HashMap<String, usize>>> =
++            Arc::new(std::sync::Mutex::new(HashMap::new()));
++        let total_c = Arc::clone(&total);
++        let per_method_c = Arc::clone(&per_method);
++        let accounts = Arc::new(accounts);
++
++        let handle = tokio::spawn(async move {
++            loop {
++                let Ok((mut socket, _)) = listener.accept().await else {
++                    break;
++                };
++                let total_c = Arc::clone(&total_c);
++                let per_method_c = Arc::clone(&per_method_c);
++                let accounts = Arc::clone(&accounts);
++                tokio::spawn(async move {
++                    let mut buf = Vec::with_capacity(4096);
++                    let mut tmp = [0u8; 4096];
++                    // Read HTTP headers + full body
++                    let mut header_end = None;
++                    let mut content_len = 0usize;
++                    while let Ok(n) = socket.read(&mut tmp).await {
++                        if n == 0 {
++                            break;
++                        }
++                        buf.extend_from_slice(&tmp[..n]);
++                        if header_end.is_none() {
++                            if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
++                                header_end = Some(pos + 4);
++                                let headers = String::from_utf8_lossy(&buf[..pos]);
++                                for line in headers.lines() {
++                                    if let Some((k, v)) = line.split_once(':') {
++                                        if k.eq_ignore_ascii_case("content-length") {
++                                            content_len = v.trim().parse().unwrap_or(0);
++                                        }
++                                    }
++                                }
++                            }
++                        }
++                        if let Some(end) = header_end {
++                            if buf.len() >= end + content_len {
++                                break;
++                            }
++                        }
++                    }
++                    let Some(end) = header_end else { return };
++                    let body_bytes = &buf[end..end + content_len.min(buf.len() - end)];
++                    let req: serde_json::Value =
++                        serde_json::from_slice(body_bytes).unwrap_or_default();
++                    let id = req.get("id").cloned().unwrap_or(json!(1));
++                    let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("").to_string();
++                    total_c.fetch_add(1, Ordering::SeqCst);
++                    *per_method_c.lock().unwrap().entry(method.clone()).or_insert(0) += 1;
++
++                    let encode_acc = |acc: &Account| {
++                        json!({
++                            "lamports": acc.lamports,
++                            "data": [STANDARD.encode(&acc.data), "base64"],
++                            "owner": acc.owner.to_string(),
++                            "executable": acc.executable,
++                            "rentEpoch": acc.rent_epoch,
++                            "space": acc.data.len()
++                        })
++                    };
++
++                    let result = match method.as_str() {
++                        "getGenesisHash" => json!(genesis.to_string()),
++                        "getLatestBlockhash" => json!({
++                            "context": { "slot": 1000 },
++                            "value": {
++                                "blockhash": blockhash.to_string(),
++                                "lastValidBlockHeight": 2000
++                            }
++                        }),
++                        "getAccountInfo" => {
++                            let pk = req["params"][0].as_str().unwrap_or("");
++                            let val = accounts.get(pk).map(encode_acc);
++                            json!({ "context": { "slot": 1000 }, "value": val })
++                        }
++                        "getMultipleAccounts" => {
++                            let list = req["params"][0]
++                                .as_array()
++                                .map(|arr| {
++                                    arr.iter()
++                                        .map(|v| {
++                                            v.as_str()
++                                                .and_then(|pk| accounts.get(pk))
++                                                .map(encode_acc)
++                                        })
++                                        .collect::<Vec<_>>()
++                                })
++                                .unwrap_or_default();
++                            json!({ "context": { "slot": 1000 }, "value": list })
++                        }
++                        _ => json!(null),
++                    };
++
++                    let resp_body =
++                        json!({ "jsonrpc": "2.0", "id": id, "result": result }).to_string();
++                    let resp = format!(
++                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
++                        resp_body.len(),
++                        resp_body
++                    );
++                    let _ = socket.write_all(resp.as_bytes()).await;
++                });
++            }
++        });
++
++        (format!("http://{addr}"), total, per_method, handle)
++    }
++
++    #[tokio::test]
++    async fn test_benchmark_in_process_memory_cache_rpc_reduction() {
++        use std::sync::atomic::Ordering;
++
++        let genesis = Hash::new_unique();
++        let blockhash = Hash::new_unique();
++        let payer = Pubkey::new_unique();
++        let mint = Pubkey::new_unique();
++        let payer_ata = Pubkey::new_unique();
++        let user_ata = Pubkey::new_unique();
++
++        let mut accounts = HashMap::new();
++        for pk in [payer, mint, payer_ata, user_ata] {
++            accounts.insert(pk.to_string(), create_mock_token_account(&pk, &mint));
++        }
++
++        // Simulate 20 consecutive Kora quote/sign cycles:
++        // Each cycle fetches latest blockhash, fee payer account, mint account, and batch [payer_ata, user_ata].
++        const CYCLES: usize = 20;
++
++        // 1) Baseline: cache.enabled = false
++        let (url_off, calls_off, methods_off, h_off) =
++            start_counting_mock_rpc(genesis, blockhash, accounts.clone()).await;
++        let rpc_off = RpcClient::new(url_off);
++        let cfg_off = ConfigMockBuilder::new().with_cache_enabled(false).build();
++        for _ in 0..CYCLES {
++            let bh = CacheUtil::get_or_fetch_latest_blockhash(&cfg_off, &rpc_off).await.unwrap();
++            assert_eq!(bh, blockhash);
++            let _ = CacheUtil::get_account(&cfg_off, &rpc_off, &payer, false).await.unwrap();
++            let _ = CacheUtil::get_account(&cfg_off, &rpc_off, &mint, false).await.unwrap();
++            let batch =
++                CacheUtil::get_multiple_accounts(&cfg_off, &rpc_off, &[payer_ata, user_ata])
++                    .await
++                    .unwrap();
++            assert_eq!(batch.len(), 2);
++        }
++        let baseline_total = calls_off.load(Ordering::SeqCst);
++        let baseline_methods = methods_off.lock().unwrap().clone();
++        h_off.abort();
++
++        // 2) In-process memory:// cache: cache.enabled = true, url = Some("memory://")
++        let (url_on, calls_on, methods_on, h_on) =
++            start_counting_mock_rpc(genesis, blockhash, accounts).await;
++        let rpc_on = RpcClient::new(url_on);
++        let _guard = ConfigMockBuilder::new()
++            .with_cache_enabled(true)
++            .with_cache_url(Some("memory://".to_string()))
++            .build_and_setup();
++        let mut cfg_on = get_config().unwrap();
++        cfg_on.kora.cache.account_ttl = 60;
++        cfg_on.kora.cache.default_ttl = 60;
++        cfg_on.kora.cache.price_ttl = 0;
++
++        let _ = CacheUtil::init(&rpc_on).await;
++        // Reset startup getGenesisHash call so we measure steady-state workload RPCs
++        let init_calls = calls_on.swap(0, Ordering::SeqCst);
++        methods_on.lock().unwrap().clear();
++
++        for _ in 0..CYCLES {
++            let bh = CacheUtil::get_or_fetch_latest_blockhash(&cfg_on, &rpc_on).await.unwrap();
++            assert_eq!(bh, blockhash);
++            let _ = CacheUtil::get_account(&cfg_on, &rpc_on, &payer, false).await.unwrap();
++            let _ = CacheUtil::get_account(&cfg_on, &rpc_on, &mint, false).await.unwrap();
++            let batch = CacheUtil::get_multiple_accounts(&cfg_on, &rpc_on, &[payer_ata, user_ata])
++                .await
++                .unwrap();
++            assert_eq!(batch.len(), 2);
++        }
++        // Also verify force_refresh still hits RPC
++        let _ = CacheUtil::get_account(&cfg_on, &rpc_on, &payer, true).await.unwrap();
++
++        let cached_total_with_force = calls_on.load(Ordering::SeqCst);
++        let cached_workload_total = cached_total_with_force - 1; // exclude explicit force_refresh check
++        let cached_methods = methods_on.lock().unwrap().clone();
++        h_on.abort();
++
++        let reduction_pct =
++            ((baseline_total - cached_workload_total) as f64 / baseline_total as f64) * 100.0;
++        println!(
++            "=== KORA IN-PROCESS MEMORY CACHE BENCHMARK ({CYCLES} cycles) ===\n\
++             Baseline (cache.enabled=false): {baseline_total} RPC calls ({baseline_methods:?})\n\
++             In-process memory:// cache    : {cached_workload_total} RPC calls (+{init_calls} init getGenesisHash; {cached_methods:?})\n\
++             RPC call reduction            : {:.1}% ({baseline_total} -> {cached_workload_total})",
++            reduction_pct
++        );
++
++        assert_eq!(baseline_total, CYCLES * 4);
++        assert_eq!(cached_workload_total, 4);
++        assert!(reduction_pct >= 90.0, "Expected >=90% reduction, got {reduction_pct:.1}%");
++    }
+ }
 diff --git a/crates/lib/src/fee/fee.rs b/crates/lib/src/fee/fee.rs
 index 0ec4efc..1c0afae 100644
 --- a/crates/lib/src/fee/fee.rs
@@ -471,6 +1342,260 @@ index 4b9c638..6752165 100644
              "bundle signing",
              "Bundle signing",
          )
+diff --git a/crates/lib/src/signer/config.rs b/crates/lib/src/signer/config.rs
+index 2427399..86e004b 100644
+--- a/crates/lib/src/signer/config.rs
++++ b/crates/lib/src/signer/config.rs
+@@ -1,6 +1,6 @@
+ use crate::{error::KoraError, sanitize_error, signer::utils::get_env_var_for_signer};
+ use serde::{Deserialize, Serialize};
+-use solana_keychain::{OpenfortSigner as KeychainOpenfortSigner, Signer};
++use solana_keychain::Signer;
+ use std::{fmt, fs, path::Path};
+ 
+ /// Configuration for a pool of signers
+@@ -388,29 +388,12 @@ impl SignerConfig {
+     }
+ 
+     fn build_turnkey_signer(
+-        config: &TurnkeySignerConfig,
++        _config: &TurnkeySignerConfig,
+         signer_name: &str,
+     ) -> Result<Signer, KoraError> {
+-        let api_public_key = get_env_var_for_signer(&config.api_public_key_env, signer_name)?;
+-        let api_private_key = get_env_var_for_signer(&config.api_private_key_env, signer_name)?;
+-        let organization_id = get_env_var_for_signer(&config.organization_id_env, signer_name)?;
+-        let private_key_id = get_env_var_for_signer(&config.private_key_id_env, signer_name)?;
+-        let public_key = get_env_var_for_signer(&config.public_key_env, signer_name)?;
+-
+-        Signer::from_turnkey(
+-            api_public_key,
+-            api_private_key,
+-            organization_id,
+-            private_key_id,
+-            public_key,
+-            config.http_config.as_ref().map(solana_keychain::HttpClientConfig::from),
+-        )
+-        .map_err(|e| {
+-            KoraError::SigningError(format!(
+-                "Failed to create Turnkey signer '{signer_name}': {}",
+-                sanitize_error!(e)
+-            ))
+-        })
++        Err(KoraError::ValidationError(format!(
++            "Turnkey signer '{signer_name}' is not enabled in this build"
++        )))
+     }
+ 
+     async fn build_privy_signer(
+@@ -437,78 +420,30 @@ impl SignerConfig {
+     }
+ 
+     fn build_vault_signer(
+-        config: &VaultSignerConfig,
++        _config: &VaultSignerConfig,
+         signer_name: &str,
+     ) -> Result<Signer, KoraError> {
+-        let vault_addr = get_env_var_for_signer(&config.vault_addr_env, signer_name)?;
+-        let vault_token = get_env_var_for_signer(&config.vault_token_env, signer_name)?;
+-        let key_name = get_env_var_for_signer(&config.key_name_env, signer_name)?;
+-        let pubkey = get_env_var_for_signer(&config.pubkey_env, signer_name)?;
+-
+-        Signer::from_vault(
+-            vault_addr,
+-            vault_token,
+-            key_name,
+-            pubkey,
+-            config.http_config.as_ref().map(solana_keychain::HttpClientConfig::from),
+-        )
+-        .map_err(|e| {
+-            KoraError::SigningError(format!(
+-                "Failed to create Vault signer '{signer_name}': {}",
+-                sanitize_error!(e)
+-            ))
+-        })
++        Err(KoraError::ValidationError(format!(
++            "Vault signer '{signer_name}' is not enabled in this build"
++        )))
+     }
+ 
+     async fn build_aws_kms_signer(
+-        config: &AwsKmsSignerConfig,
++        _config: &AwsKmsSignerConfig,
+         signer_name: &str,
+     ) -> Result<Signer, KoraError> {
+-        let key_id = get_env_var_for_signer(&config.key_id_env, signer_name)?;
+-        let public_key = get_env_var_for_signer(&config.public_key_env, signer_name)?;
+-        let region = config
+-            .region_env
+-            .as_ref()
+-            .map(|env| get_env_var_for_signer(env, signer_name))
+-            .transpose()?;
+-
+-        Signer::from_aws_kms(key_id, public_key, region).await.map_err(|e| {
+-            KoraError::SigningError(format!(
+-                "Failed to create AWS KMS signer '{signer_name}': {}",
+-                sanitize_error!(e)
+-            ))
+-        })
++        Err(KoraError::ValidationError(format!(
++            "AWS KMS signer '{signer_name}' is not enabled in this build"
++        )))
+     }
+ 
+     async fn build_fireblocks_signer(
+-        config: &FireblocksSignerConfig,
++        _config: &FireblocksSignerConfig,
+         signer_name: &str,
+     ) -> Result<Signer, KoraError> {
+-        let api_key = get_env_var_for_signer(&config.api_key_env, signer_name)?;
+-        let private_key_pem = get_env_var_for_signer(&config.private_key_pem_env, signer_name)?;
+-        let vault_account_id = get_env_var_for_signer(&config.vault_account_id_env, signer_name)?;
+-
+-        let keychain_config = solana_keychain::FireblocksSignerConfig {
+-            api_key,
+-            private_key_pem,
+-            vault_account_id,
+-            asset_id: config.asset_id.clone(),
+-            api_base_url: config.api_base_url.clone(),
+-            poll_interval_ms: config.poll_interval_ms,
+-            max_poll_attempts: config.max_poll_attempts,
+-            use_program_call: config.use_program_call,
+-            http_client_config: config
+-                .http_config
+-                .as_ref()
+-                .map(solana_keychain::HttpClientConfig::from),
+-        };
+-
+-        Signer::from_fireblocks(keychain_config).await.map_err(|e| {
+-            KoraError::SigningError(format!(
+-                "Failed to create Fireblocks signer '{signer_name}': {}",
+-                sanitize_error!(e)
+-            ))
+-        })
++        Err(KoraError::ValidationError(format!(
++            "Fireblocks signer '{signer_name}' is not enabled in this build"
++        )))
+     }
+ 
+     async fn build_gcp_kms_signer(
+@@ -526,100 +461,36 @@ impl SignerConfig {
+     }
+ 
+     async fn build_para_signer(
+-        config: &ParaSignerConfig,
++        _config: &ParaSignerConfig,
+         signer_name: &str,
+     ) -> Result<Signer, KoraError> {
+-        let api_key = get_env_var_for_signer(&config.api_key_env, signer_name)?;
+-        let wallet_id = get_env_var_for_signer(&config.wallet_id_env, signer_name)?;
+-        Signer::from_para(api_key, wallet_id, None).await.map_err(|e| {
+-            KoraError::SigningError(format!(
+-                "Failed to create Para signer '{signer_name}': {}",
+-                sanitize_error!(e)
+-            ))
+-        })
++        Err(KoraError::ValidationError(format!(
++            "Para signer '{signer_name}' is not enabled in this build"
++        )))
+     }
+ 
+-    fn build_cdp_signer(config: &CdpSignerConfig, signer_name: &str) -> Result<Signer, KoraError> {
+-        let api_key_id = get_env_var_for_signer(&config.api_key_id_env, signer_name)?;
+-        let api_key_secret = get_env_var_for_signer(&config.api_key_secret_env, signer_name)?;
+-        let wallet_secret = get_env_var_for_signer(&config.wallet_secret_env, signer_name)?;
+-        let address = get_env_var_for_signer(&config.address_env, signer_name)?;
+-        Signer::from_cdp(solana_keychain::CdpSignerConfig {
+-            api_key_id,
+-            api_key_secret,
+-            wallet_secret,
+-            address,
+-            network: None,
+-            api_base_url: None,
+-            http_client_config: config
+-                .http_config
+-                .as_ref()
+-                .map(solana_keychain::HttpClientConfig::from),
+-        })
+-        .map_err(|e| {
+-            KoraError::SigningError(format!(
+-                "Failed to create CDP signer '{signer_name}': {}",
+-                sanitize_error!(e)
+-            ))
+-        })
++    fn build_cdp_signer(_config: &CdpSignerConfig, signer_name: &str) -> Result<Signer, KoraError> {
++        Err(KoraError::ValidationError(format!(
++            "CDP signer '{signer_name}' is not enabled in this build"
++        )))
+     }
+ 
+     async fn build_dfns_signer(
+-        config: &DfnsSignerConfig,
++        _config: &DfnsSignerConfig,
+         signer_name: &str,
+     ) -> Result<Signer, KoraError> {
+-        let auth_token = get_env_var_for_signer(&config.auth_token_env, signer_name)?;
+-        let cred_id = get_env_var_for_signer(&config.cred_id_env, signer_name)?;
+-        let private_key_pem = get_env_var_for_signer(&config.private_key_pem_env, signer_name)?;
+-        let wallet_id = get_env_var_for_signer(&config.wallet_id_env, signer_name)?;
+-        let keychain_config = solana_keychain::DfnsSignerConfig {
+-            auth_token,
+-            cred_id,
+-            private_key_pem,
+-            wallet_id,
+-            api_base_url: config.api_base_url.clone(),
+-            http_client_config: config
+-                .http_config
+-                .as_ref()
+-                .map(solana_keychain::HttpClientConfig::from),
+-        };
+-        Signer::from_dfns(keychain_config).await.map_err(|e| {
+-            KoraError::SigningError(format!(
+-                "Failed to create Dfns signer '{signer_name}': {}",
+-                sanitize_error!(e)
+-            ))
+-        })
++        Err(KoraError::ValidationError(format!(
++            "Dfns signer '{signer_name}' is not enabled in this build"
++        )))
+     }
+ 
+     async fn build_openfort_signer(
+-        config: &OpenfortSignerConfig,
++        _config: &OpenfortSignerConfig,
+         signer_name: &str,
+     ) -> Result<Signer, KoraError> {
+-        let secret_key = get_env_var_for_signer(&config.secret_key_env, signer_name)?;
+-        let account_id = get_env_var_for_signer(&config.account_id_env, signer_name)?;
+-        let wallet_secret = get_env_var_for_signer(&config.wallet_secret_env, signer_name)?;
+-
+-        let map_err = |e| {
+-            KoraError::SigningError(format!(
+-                "Failed to create Openfort signer '{signer_name}': {}",
+-                sanitize_error!(e)
+-            ))
+-        };
+-
+-        let mut signer =
+-            KeychainOpenfortSigner::from_config(solana_keychain::OpenfortSignerConfig {
+-                secret_key,
+-                account_id,
+-                wallet_secret,
+-                api_base_url: config.api_base_url.clone(),
+-                http_client_config: config
+-                    .http_config
+-                    .as_ref()
+-                    .map(solana_keychain::HttpClientConfig::from),
+-            })
+-            .map_err(map_err)?;
+-        signer.init().await.map_err(map_err)?;
+-        Ok(Signer::Openfort(signer))
++        Err(KoraError::ValidationError(format!(
++            "Openfort signer '{signer_name}' is not enabled in this build"
++        )))
+     }
+ 
+     /// Validate an individual signer configuration
 diff --git a/crates/lib/src/signer/mod.rs b/crates/lib/src/signer/mod.rs
 index 9c15a40..c796e16 100644
 --- a/crates/lib/src/signer/mod.rs
@@ -1101,7 +2226,7 @@ index fa99e1c..5609114 100644
              RespondAfter::Sent => {
                  let signature = rpc_client
 diff --git a/crates/lib/src/validator/cache_validator.rs b/crates/lib/src/validator/cache_validator.rs
-index dab24b6..e5cfed5 100644
+index dab24b6..c4a94a7 100644
 --- a/crates/lib/src/validator/cache_validator.rs
 +++ b/crates/lib/src/validator/cache_validator.rs
 @@ -31,6 +31,9 @@ impl CacheValidator {
@@ -1114,6 +2239,55 @@ index dab24b6..e5cfed5 100644
          } else if !cache_url.starts_with("redis://") {
              Some("Invalid cache_url format: must start with redis://".to_string())
          } else {
+@@ -118,8 +121,8 @@ impl CacheValidator {
+         }
+ 
+         match cache_config.resolved_url() {
+-            None => {
+-                errors.push("RPC cache is enabled but no Redis URL is configured".to_string());
++            url if crate::cache::is_memory_url(url.as_deref()) => {
++                // In-process memory cache needs no external Redis connection.
+             }
+             Some(cache_url) => {
+                 if let Some(error) = Self::url_format_error(&cache_url) {
+@@ -130,6 +133,7 @@ impl CacheValidator {
+                     warnings.push(warning);
+                 }
+             }
++            None => unreachable!(),
+         }
+ 
+         (errors, warnings)
+@@ -299,10 +303,26 @@ mod tests {
+         let config = ConfigMockBuilder::new().build();
+         let cache_config = CacheConfig { enabled: true, url: None, ..config.kora.cache };
+ 
+-        let (errors, _) = CacheValidator::validate_rpc_cache(&cache_config).await;
++        let (errors, warnings) = CacheValidator::validate_rpc_cache(&cache_config).await;
+ 
+-        assert!(!errors.is_empty());
+-        assert!(errors[0].contains("no Redis URL"));
++        assert!(errors.is_empty(), "No URL with cache enabled should use in-process memory cache");
++        assert!(warnings.is_empty());
++    }
++
++    #[tokio::test]
++    #[serial]
++    async fn test_validate_rpc_cache_enabled_memory_url() {
++        let config = ConfigMockBuilder::new().build();
++        let cache_config = CacheConfig {
++            enabled: true,
++            url: Some("memory://".to_string()),
++            ..config.kora.cache
++        };
++
++        let (errors, warnings) = CacheValidator::validate_rpc_cache(&cache_config).await;
++
++        assert!(errors.is_empty());
++        assert!(warnings.is_empty());
+     }
+ 
+     #[tokio::test]
 diff --git a/crates/lib/src/validator/config_validator/transactions.rs b/crates/lib/src/validator/config_validator/transactions.rs
 index 2d6c54e..1b162e0 100644
 --- a/crates/lib/src/validator/config_validator/transactions.rs
